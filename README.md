@@ -19,42 +19,19 @@ Node.js 24 with its built-in web server and SQLite, and plain HTML, CSS and Java
 
 ## Install on TrueNAS SCALE
 
-These steps use the TrueNAS shell (System > Shell, or SSH). TrueNAS SCALE 24.10 or later ships Docker and the `docker compose` command.
+**As a TrueNAS app (recommended):** follow [truenas/README.md](truenas/README.md). TrueNAS pulls the prebuilt image that GitHub publishes from this repo, so you install it from the Apps screen like any other app.
 
-1. **Make a dataset** for the app, for example `tank/apps/hoops`, and inside it a `data` folder owned by the apps user:
+**Or build it yourself** in the TrueNAS shell, if you'd rather not use the published image:
 
-   ```sh
-   mkdir -p /mnt/tank/apps/hoops/data
-   chown 568:568 /mnt/tank/apps/hoops/data
-   ```
+```sh
+mkdir -p /mnt/tank/apps/hoops/data && chown 568:568 /mnt/tank/apps/hoops/data
+cd /mnt/tank/apps/hoops
+git clone https://github.com/xxHellcatsxx/hoops-stats.git app   # needs git 2.42+, this repo uses SHA-256
+cd app && cp .env.example .env && nano .env                     # DATA_PATH, ADMIN_USERNAME, ADMIN_PASSWORD
+docker compose up -d --build
+```
 
-2. **Get the code** into the dataset:
-
-   ```sh
-   cd /mnt/tank/apps/hoops
-   git clone https://github.com/<you>/hoops-stats.git app
-   cd app
-   ```
-
-3. **Set it up:**
-
-   ```sh
-   cp .env.example .env
-   nano .env
-   ```
-
-   Set `DATA_PATH=/mnt/tank/apps/hoops/data`, pick your admin username, and set `ADMIN_PASSWORD` to something long (10+ characters).
-
-4. **Start it:**
-
-   ```sh
-   docker compose up -d --build
-   docker compose logs -f     # look for "Created admin user"
-   ```
-
-5. Open `http://<truenas-ip>:8080` and sign in. Then delete the `ADMIN_PASSWORD` line from `.env`. It's only used on the very first start.
-
-If you'd rather manage it from the TrueNAS Apps screen, build the image once in the shell (`docker compose build`), then use **Apps > Discover > Custom App > Install via YAML** and paste `docker-compose.yml` with the `build: .` line removed and the `env_file` replaced by an `environment:` block with the same values.
+Then open `http://<truenas-ip>:8080`, sign in, and remove the `ADMIN_PASSWORD` line from `.env`.
 
 ## First things to set up
 
@@ -92,11 +69,7 @@ Phones can add the site to the home screen and it opens like an app.
 
 ## Updating
 
-```sh
-cd /mnt/tank/apps/hoops/app
-git pull
-docker compose up -d --build
-```
+As a TrueNAS app, see [truenas/README.md](truenas/README.md#updating). If you built it yourself: `git pull && docker compose up -d --build`.
 
 The database upgrades itself on start when a new version changes it.
 

@@ -1,0 +1,32 @@
+# Hoops stats for TrueNAS SCALE: Apps > Discover > ⋮ > Install via YAML
+# Change the three lines marked CHANGE, then paste the whole file.
+services:
+  hoops:
+    image: ghcr.io/xxhellcatsxx/hoops-stats:latest
+    pull_policy: always
+    restart: unless-stopped
+    user: "568:568"
+    ports:
+      - "8080:8080"                                   # left side: the port on your TrueNAS
+    environment:
+      ADMIN_USERNAME: mike                            # CHANGE: your admin login
+      ADMIN_PASSWORD: "change-me-to-something-long"   # CHANGE: 10+ characters; remove after the first start
+      SEED_SAMPLE: "true"
+      COOKIE_SECURE: "false"                          # "true" once it's behind your HTTPS reverse proxy
+      TRUST_PROXY: "false"                            # "true" once it's only reachable through that proxy
+      SESSION_DAYS: "30"
+    volumes:
+      - /mnt/tank/apps/hoops/data:/data               # CHANGE: your dataset path, owned by 568:568
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
