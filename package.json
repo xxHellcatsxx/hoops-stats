@@ -1,0 +1,12 @@
+{
+  "name": "hoops-stats",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Self-hosted basketball stats for kids across teams and seasons",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning app/server.js",
+    "dev": "ADMIN_USERNAME=admin ADMIN_PASSWORD=admin-password-1 node --disable-warning=ExperimentalWarning app/server.js",
+    "test": "node test/smoke.mjs"
+  }
+}
