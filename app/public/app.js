@@ -1,0 +1,576 @@
+'use strict';
+{
+// ---------- small helpers ----------
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pad = n => String(n).padStart(2, '0');
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+const fmtDate = (s, long) => {
+  if (!s) return '';
+  const [y, m, d] = s.split('-').map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString(undefined, long ? { month: 'short', day: 'numeric', year: 'numeric' } : { month: 'short', day: 'numeric' });
+};
+const local = {
+  get(k, d) { try { const v = localStorage.getItem('hoops.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('hoops.' + k, JSON.stringify(v)); } catch { /* private mode */ } },
+  del(k) { try { localStorage.removeItem('hoops.' + k); } catch { /* ignore */ } },
+};
+
+let toastTimer;
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.classList.add('on');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('on'), 2600);
+}
+function confirmBox(text, yes = 'Delete') {
+  return new Promise(resolve => {
+    $('#modalText').textContent = text; $('#modalYes').textContent = yes; $('#modal').hidden = false; $('#modalNo').focus();
+    const done = v => { $('#modal').hidden = true; $('#modalYes').onclick = $('#modalNo').onclick = null; resolve(v); };
+    $('#modalYes').onclick = () => done(true); $('#modalNo').onclick = () => done(false);
+  });
+}
+
+async function api(path, opts = {}) {
+  const init = { method: opts.method || 'GET', headers: { 'X-Hoops': '1' }, credentials: 'same-origin' };
+  if (opts.body !== undefined) { init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(opts.body); }
+  const r = await fetch(path, init);
+  if (r.status === 401 && path !== '/api/login') { me = null; renderLogin(); throw new Error('Please sign in'); }
+  const ct = r.headers.get('content-type') || '';
+  const data = ct.includes('json') ? await r.json() : await r.text();
+  if (!r.ok) throw new Error((data && data.error) || `Request failed (${r.status})`);
+  return data;
+}
+
+// ---------- state ----------
+let me = null;
+const D = { kids: [], teams: [], seasons: [], rosters: [], games: [] };
+const U = Object.assign({ kid: null, season: 'all', team: 'all', stat: 'pts', mode: 'avg' }, local.get('ui', {}));
+const saveUI = () => local.set('ui', U);
+const byId = (list, id) => D[list].find(x => x.id === +id);
+const can = role => me && ({ viewer: 1, editor: 2, admin: 3 }[me.role] >= { viewer: 1, editor: 2, admin: 3 }[role]);
+
+async function load() {
+  Object.assign(D, await api('/api/data'));
+  if (!D.kids.some(k => k.id === U.kid)) U.kid = D.kids[0] ? D.kids[0].id : null;
+}
+
+// ---------- stat math ----------
+// FG (field goals) = 2-pointers + 3-pointers. Points = 2 x 2PM + 3 x 3PM + FTM.
+const line = g => {
+  const o = {};
+  for (const k of ['minutes', 'fg2m', 'fg2a', 'fg3m', 'fg3a', 'ftm', 'fta', 'oreb', 'dreb', 'ast', 'stl', 'blk', 'tov', 'pf']) o[k] = +g[k] || 0;
+  o.fgm = o.fg2m + o.fg3m; o.fga = o.fg2a + o.fg3a; o.reb = o.oreb + o.dreb; o.pts = 2 * o.fg2m + 3 * o.fg3m + o.ftm;
+  return o;
+};
+const total = games => {
+  const t = { gp: games.length, gs: 0 };
+  for (const g of games) { const l = line(g); for (const k in l) t[k] = (t[k] || 0) + l[k]; t.gs += g.started ? 1 : 0; }
+  return t;
+};
+const pct = (m, a) => (a ? (100 * m / a).toFixed(1) : '–');
+const per = (t, k) => (t.gp ? (t[k] / t.gp).toFixed(1) : '–');
+const result = g => {
+  if (g.team_score == null || g.opp_score == null) return '';
+  return g.team_score > g.opp_score ? 'W' : g.team_score < g.opp_score ? 'L' : 'T';
+};
+
+const TREND = {
+  pts: ['Points', l => l.pts], reb: ['Rebounds', l => l.reb], ast: ['Assists', l => l.ast], stl: ['Steals', l => l.stl],
+  blk: ['Blocks', l => l.blk], tov: ['Turnovers', l => l.tov], pf: ['Fouls', l => l.pf], minutes: ['Minutes', l => l.minutes],
+  fgp: ['FG%', l => (l.fga ? 100 * l.fgm / l.fga : null)], p3p: ['3PT%', l => (l.fg3a ? 100 * l.fg3m / l.fg3a : null)],
+  ftp: ['FT%', l => (l.fta ? 100 * l.ftm / l.fta : null)],
+};
+
+// ---------- shell ----------
+function renderNav() {
+  $('#top').hidden = !me;
+  if (!me) return;
+  const route = currentRoute();
+  const links = [['stats', 'Stats']];
+  if (can('editor')) links.push(['game', 'Add game'], ['manage', 'Manage']);
+  links.push(['account', can('admin') ? 'Users' : 'Account']);
+  $('#nav').innerHTML = links.map(([h, t]) => `<a href="#${h}"${route === h ? ' aria-current="page"' : ''}>${t}</a>`).join('');
+  const showKids = route === 'stats' && D.kids.length > 0;
+  $('#kids').hidden = !showKids;
+  $('#kids').innerHTML = D.kids.map(k => `<button role="tab" data-kid="${k.id}" aria-selected="${k.id === U.kid}"><span class="dot" style="background:${esc(k.color)}"></span>${esc(k.name)}</button>`).join('');
+}
+$('#kids').addEventListener('click', e => {
+  const b = e.target.closest('[data-kid]'); if (!b) return;
+  U.kid = +b.dataset.kid; U.season = 'all'; U.team = 'all'; saveUI(); render();
+});
+
+const currentRoute = () => (location.hash.replace('#', '').split('-')[0] || 'stats');
+
+function render() {
+  if (!me) return renderLogin();
+  renderNav();
+  const r = currentRoute();
+  if (r === 'game' && can('editor')) return renderGameForm();
+  if (r === 'manage' && can('editor')) return renderManage();
+  if (r === 'account') return renderAccount();
+  return renderStats();
+}
+window.addEventListener('hashchange', render);
+
+// ---------- login ----------
+function renderLogin() {
+  $('#top').hidden = true;
+  $('#main').innerHTML = `
+  <div class="login"><form class="card" id="loginForm">
+    <img src="icon.svg" alt="" width="48" height="48">
+    <h1>Hoops stats</h1><p class="sub">Sign in to see and enter game stats.</p>
+    <label>Username<input name="username" autocomplete="username" autocapitalize="none" required></label><br>
+    <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+    <p class="err" id="loginErr"></p>
+    <button style="width:100%">Sign in</button>
+  </form></div>`;
+  $('#loginForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    try {
+      me = await api('/api/login', { method: 'POST', body: { username: f.get('username'), password: f.get('password') } });
+      await load(); render();
+    } catch (err) { $('#loginErr').textContent = err.message; }
+  });
+}
+
+// ---------- stats view ----------
+let chartObserver = null;
+function kidGames(kidId) { return D.games.filter(g => g.kid_id === kidId); }
+
+function renderStats() {
+  const main = $('#main');
+  if (!D.kids.length) {
+    main.innerHTML = `<div class="empty"><h2>No kids yet</h2><p>${can('editor') ? 'Add a kid, a team and a season on the <a href="#manage">Manage</a> page, then enter a game.' : 'Ask an admin to add a kid and some games.'}</p></div>`;
+    return;
+  }
+  const kid = byId('kids', U.kid);
+  const all = kidGames(kid.id);
+  const seasonIds = [...new Set(all.map(g => g.season_id).concat(D.rosters.filter(r => r.kid_id === kid.id).map(r => r.season_id)))];
+  const seasons = D.seasons.filter(s => seasonIds.includes(s.id));
+  const teamIds = [...new Set(all.map(g => g.team_id).concat(D.rosters.filter(r => r.kid_id === kid.id).map(r => r.team_id)))];
+  const teams = D.teams.filter(t => teamIds.includes(t.id));
+  if (U.season !== 'all' && !seasons.some(s => s.id === +U.season)) U.season = 'all';
+  if (U.team !== 'all' && !teams.some(t => t.id === +U.team)) U.team = 'all';
+  const games = all.filter(g => (U.season === 'all' || g.season_id === +U.season) && (U.team === 'all' || g.team_id === +U.team));
+  const t = total(games);
+  const scope = [U.season === 'all' ? 'All seasons' : byId('seasons', U.season).name, U.team === 'all' ? 'all teams' : byId('teams', U.team).name].join(', ');
+  const sample = kid.sample ? ' <span class="tag">sample</span>' : '';
+
+  const kpis = [
+    ['Points', per(t, 'pts'), `${t.pts || 0} total`, true], ['Rebounds', per(t, 'reb'), `${per(t, 'oreb')} off, ${per(t, 'dreb')} def`],
+    ['Assists', per(t, 'ast'), `${t.ast || 0} total`], ['Steals', per(t, 'stl'), `${t.stl || 0} total`],
+    ['Blocks', per(t, 'blk'), `${t.blk || 0} total`], ['Turnovers', per(t, 'tov'), `${t.tov || 0} total`], ['Fouls', per(t, 'pf'), `${t.pf || 0} total`],
+    ['FG%', pct(t.fgm, t.fga), `${t.fgm || 0} of ${t.fga || 0}`], ['2PT%', pct(t.fg2m, t.fg2a), `${t.fg2m || 0} of ${t.fg2a || 0}`],
+    ['3PT%', pct(t.fg3m, t.fg3a), `${t.fg3m || 0} of ${t.fg3a || 0}`], ['FT%', pct(t.ftm, t.fta), `${t.ftm || 0} of ${t.fta || 0}`],
+  ];
+
+  main.innerHTML = `
+  <h1>${esc(kid.name)}${sample}</h1>
+  <p class="sub">${t.gp} game${t.gp === 1 ? '' : 's'} · ${esc(scope)}${t.gp ? ` · per-game averages, ${t.gs} start${t.gs === 1 ? '' : 's'}, ${per(t, 'minutes')} minutes a game` : ''}</p>
+  <div class="row">
+    <label>Season<select id="fSeason"><option value="all">All seasons (career)</option>${seasons.map(s => `<option value="${s.id}"${+U.season === s.id ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
+    <label>Team<select id="fTeam"><option value="all">All teams</option>${teams.map(x => `<option value="${x.id}"${+U.team === x.id ? ' selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>
+    ${can('editor') ? '<a href="#game"><button type="button">Add a game</button></a>' : ''}
+  </div>
+  ${t.gp ? `
+  <div class="kpis">${kpis.map(([n, v, s, hi]) => `<div class="kpi${hi ? ' hi' : ''}"><span>${n}</span><b>${v}</b><small>${esc(s)}</small></div>`).join('')}</div>
+  <div class="grid two">
+    <section class="card">
+      <h2>Game by game</h2>
+      <div class="chips" id="trendChips">${Object.entries(TREND).map(([k, [n]]) => `<button type="button" data-stat="${k}" aria-pressed="${U.stat === k}">${n}</button>`).join('')}</div>
+      <svg id="chart" role="img" aria-label="Trend chart"></svg>
+      <div class="legend"><span><i style="background:var(--or)"></i>Each game</span><span><i style="background:var(--acc)"></i>Last 3 games average</span></div>
+    </section>
+    <section class="card">
+      <h2>Where the points come from</h2>
+      ${pointsSplit(t)}
+      <h3 style="margin-top:18px">Shooting</h3>
+      <div class="scroll"><table>
+        <thead><tr><th>Shot</th><th>Made</th><th>Tried</th><th>%</th><th>Per game</th></tr></thead>
+        <tbody>
+          <tr><td>2-pointers</td><td>${t.fg2m}</td><td>${t.fg2a}</td><td>${pct(t.fg2m, t.fg2a)}</td><td>${per(t, 'fg2m')}-${per(t, 'fg2a')}</td></tr>
+          <tr><td>3-pointers</td><td>${t.fg3m}</td><td>${t.fg3a}</td><td>${pct(t.fg3m, t.fg3a)}</td><td>${per(t, 'fg3m')}-${per(t, 'fg3a')}</td></tr>
+          <tr><td>Free throws</td><td>${t.ftm}</td><td>${t.fta}</td><td>${pct(t.ftm, t.fta)}</td><td>${per(t, 'ftm')}-${per(t, 'fta')}</td></tr>
+          <tr class="total"><td>All field goals</td><td>${t.fgm}</td><td>${t.fga}</td><td>${pct(t.fgm, t.fga)}</td><td>${per(t, 'fgm')}-${per(t, 'fga')}</td></tr>
+        </tbody></table></div>
+    </section>
+  </div>
+  <section class="card">
+    <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px">
+      <h2 style="margin:0">By season and team</h2>
+      <div class="seg" id="modeSeg"><button type="button" data-mode="avg" aria-pressed="${U.mode === 'avg'}">Per game</button><button type="button" data-mode="tot" aria-pressed="${U.mode === 'tot'}">Totals</button></div>
+    </div>
+    <div class="scroll">${seasonTable(all)}</div>
+    <p class="sub" style="margin-top:8px">The career row covers every season and team. The filters above don't change this table.</p>
+  </section>
+  <section class="card">
+    <h2>Game log</h2>
+    <div class="scroll">${gameLog(games)}</div>
+  </section>` : `<div class="empty"><h2>No games here yet</h2><p>${can('editor') ? '<a href="#game">Add a game</a> to start the stats.' : 'Games will show here once they are entered.'}</p></div>`}`;
+
+  $('#fSeason').onchange = e => { U.season = e.target.value; saveUI(); renderStats(); };
+  $('#fTeam').onchange = e => { U.team = e.target.value; saveUI(); renderStats(); };
+  if (!t.gp) return;
+  $('#trendChips').onclick = e => { const b = e.target.closest('[data-stat]'); if (!b) return; U.stat = b.dataset.stat; saveUI(); for (const x of $('#trendChips').children) x.setAttribute('aria-pressed', x === b); drawChart(games); };
+  $('#modeSeg').onclick = e => { const b = e.target.closest('[data-mode]'); if (!b) return; U.mode = b.dataset.mode; saveUI(); renderStats(); };
+  main.querySelectorAll('[data-del-game]').forEach(b => b.onclick = () => deleteGame(+b.dataset.delGame));
+  if (chartObserver) chartObserver.disconnect();
+  chartObserver = new ResizeObserver(() => drawChart(games));
+  chartObserver.observe($('#chart'));
+}
+
+function pointsSplit(t) {
+  if (!t.pts) return '<p class="sub">No points yet.</p>';
+  const parts = [['2-pointers', 2 * t.fg2m, 'var(--or)'], ['3-pointers', 3 * t.fg3m, 'var(--acc)'], ['Free throws', t.ftm, '#0f766e']];
+  return `<div class="split">${parts.filter(p => p[1]).map(([n, v, c]) => `<div style="width:${(100 * v / t.pts).toFixed(1)}%;background:${c}" title="${n}">${Math.round(100 * v / t.pts)}%</div>`).join('')}</div>
+  <div class="legend">${parts.map(([n, v, c]) => `<span><i style="background:${c}"></i>${n}: ${v} pts</span>`).join('')}</div>`;
+}
+
+function seasonTable(all) {
+  const groups = new Map();
+  for (const g of all) { const k = g.season_id + ':' + g.team_id; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(g); }
+  const rows = [...groups.entries()].map(([k, gs]) => { const [s, tm] = k.split(':').map(Number); return { s: byId('seasons', s), tm: byId('teams', tm), t: total(gs) }; })
+    .sort((a, b) => (b.s.start_date || '').localeCompare(a.s.start_date || '') || a.tm.name.localeCompare(b.tm.name));
+  const avg = U.mode === 'avg';
+  const v = (t, k) => (avg ? per(t, k) : t[k]);
+  const cells = t => `<td>${t.gp}</td><td>${v(t, 'pts')}</td><td>${v(t, 'reb')}</td><td>${v(t, 'oreb')}</td><td>${v(t, 'dreb')}</td><td>${v(t, 'ast')}</td><td>${v(t, 'stl')}</td><td>${v(t, 'blk')}</td><td>${v(t, 'tov')}</td><td>${v(t, 'pf')}</td>
+    <td>${t.fgm}-${t.fga}</td><td>${pct(t.fgm, t.fga)}</td><td>${t.fg2m}-${t.fg2a}</td><td>${pct(t.fg2m, t.fg2a)}</td><td>${t.fg3m}-${t.fg3a}</td><td>${pct(t.fg3m, t.fg3a)}</td><td>${t.ftm}-${t.fta}</td><td>${pct(t.ftm, t.fta)}</td><td>${v(t, 'minutes')}</td>`;
+  return `<table><thead><tr><th>Season</th><th class="l">Team</th><th>GP</th><th>PTS</th><th>REB</th><th>OREB</th><th>DREB</th><th>AST</th><th>STL</th><th>BLK</th><th>TO</th><th>PF</th><th>FG</th><th>FG%</th><th>2PT</th><th>2P%</th><th>3PT</th><th>3P%</th><th>FT</th><th>FT%</th><th>MIN</th></tr></thead>
+  <tbody>${rows.map(r => `<tr><td>${esc(r.s.name)}</td><td class="l">${esc(r.tm.name)}</td>${cells(r.t)}</tr>`).join('')}
+  <tr class="total"><td>Career</td><td class="l">All teams</td>${cells(total(all))}</tr></tbody></table>`;
+}
+
+function gameLog(games) {
+  const rows = [...games].sort((a, b) => b.game_date.localeCompare(a.game_date) || b.id - a.id);
+  const ed = can('editor');
+  return `<table><thead><tr><th>Date</th><th class="l">Team</th><th class="l">Opponent</th><th>Result</th><th>MIN</th><th>PTS</th><th>REB</th><th>AST</th><th>STL</th><th>BLK</th><th>TO</th><th>PF</th><th>2PT</th><th>3PT</th><th>FT</th><th>FG%</th>${ed ? '<th></th>' : ''}</tr></thead><tbody>
+  ${rows.map(g => {
+    const l = line(g); const r = result(g); const tm = byId('teams', g.team_id);
+    const where = g.location === 'away' ? '@ ' : g.location === 'neutral' ? 'vs ' : '';
+    return `<tr><td>${fmtDate(g.game_date, true)}</td><td class="l">${esc(tm ? tm.name : '')}</td>
+    <td class="l">${esc(where + (g.opponent || ''))}${g.game_type !== 'Regular' ? `<span class="tag">${esc(g.game_type)}</span>` : ''}${g.notes ? `<span class="tag" title="${esc(g.notes)}">note</span>` : ''}</td>
+    <td>${r ? `<span class="${r === 'W' ? 'w' : r === 'L' ? 'lo' : ''}">${r}</span> ${g.team_score}-${g.opp_score}` : ''}</td>
+    <td>${l.minutes || ''}</td><td><b>${l.pts}</b></td><td>${l.reb}</td><td>${l.ast}</td><td>${l.stl}</td><td>${l.blk}</td><td>${l.tov}</td><td>${l.pf}</td>
+    <td>${l.fg2m}-${l.fg2a}</td><td>${l.fg3m}-${l.fg3a}</td><td>${l.ftm}-${l.fta}</td><td>${pct(l.fgm, l.fga)}</td>
+    ${ed ? `<td><a href="#game-${g.id}"><button type="button" class="small ghost">Edit</button></a> <button type="button" class="small ghost" data-del-game="${g.id}">Delete</button></td>` : ''}</tr>`;
+  }).join('')}</tbody></table>`;
+}
+
+function drawChart(games) {
+  const svg = $('#chart'); if (!svg) return;
+  const W = svg.clientWidth || 600, H = 240, L = 36, R = 12, T = 14, B = 28;
+  const f = TREND[U.stat][1];
+  const pts = [...games].sort((a, b) => a.game_date.localeCompare(b.game_date) || a.id - b.id).map(g => ({ g, y: f(line(g)) })).filter(p => p.y !== null);
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  if (!pts.length) { svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle">No ${esc(TREND[U.stat][0])} data in these games</text>`; return; }
+  const isPct = U.stat.endsWith('p') && U.stat !== 'pts';
+  let max = isPct ? 100 : Math.max(4, ...pts.map(p => p.y));
+  const step = isPct ? 25 : max <= 8 ? 2 : max <= 20 ? 5 : 10;
+  max = Math.ceil(max / step) * step;
+  const x = i => (pts.length === 1 ? (L + W - R) / 2 : L + i * (W - L - R) / (pts.length - 1));
+  const y = v => T + (H - T - B) * (1 - v / max);
+  let s = '';
+  for (let v = 0; v <= max; v += step) s += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="currentColor" stroke-opacity=".12"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`;
+  // season boundaries
+  pts.forEach((p, i) => {
+    if (i && p.g.season_id !== pts[i - 1].g.season_id) {
+      const xm = (x(i) + x(i - 1)) / 2; const sn = byId('seasons', p.g.season_id);
+      s += `<line x1="${xm}" x2="${xm}" y1="${T}" y2="${H - B}" stroke="currentColor" stroke-opacity=".3" stroke-dasharray="3 4"/>`;
+      if (W > 420) s += `<text x="${xm + 4}" y="${T + 10}">${esc(sn ? sn.name : '')}</text>`;
+    }
+  });
+  s += `<polyline fill="none" stroke="var(--or)" stroke-width="2" stroke-opacity=".55" points="${pts.map((p, i) => `${x(i)},${y(p.y)}`).join(' ')}"/>`;
+  const roll = pts.map((p, i) => { const w = pts.slice(Math.max(0, i - 2), i + 1); return w.reduce((a, b) => a + b.y, 0) / w.length; });
+  if (pts.length > 2) s += `<polyline fill="none" stroke="var(--acc)" stroke-width="3" points="${roll.map((v, i) => `${x(i)},${y(v)}`).join(' ')}"/>`;
+  s += pts.map((p, i) => `<circle cx="${x(i)}" cy="${y(p.y)}" r="5" fill="var(--or)"><title>${esc(fmtDate(p.g.game_date, true))} vs ${esc(p.g.opponent || '')}: ${Math.round(p.y * 10) / 10}</title></circle>`).join('');
+  s += `<text x="${L}" y="${H - 6}">${esc(fmtDate(pts[0].g.game_date, true))}</text><text x="${W - R}" y="${H - 6}" text-anchor="end">${esc(fmtDate(pts[pts.length - 1].g.game_date, true))}</text>`;
+  svg.innerHTML = s;
+}
+
+async function deleteGame(id) {
+  const g = byId('games', id); if (!g) return;
+  if (!await confirmBox(`Delete the ${fmtDate(g.game_date, true)} game${g.opponent ? ' against ' + g.opponent : ''}? This can't be undone.`)) return;
+  try { await api(`/api/games/${id}`, { method: 'DELETE' }); await load(); toast('Game deleted'); render(); } catch (e) { toast(e.message); }
+}
+
+// ---------- add / edit game ----------
+const SHOTS = [['fg2', '2-pointers'], ['fg3', '3-pointers'], ['ft', 'Free throws']];
+const COUNTS = [['oreb', 'Offensive rebounds'], ['dreb', 'Defensive rebounds'], ['ast', 'Assists'], ['stl', 'Steals'], ['blk', 'Blocks'], ['tov', 'Turnovers'], ['pf', 'Fouls'], ['minutes', 'Minutes played']];
+
+function defaultSeason(kidId) {
+  const t = today();
+  const now = D.seasons.filter(s => s.start_date <= t && (!s.end_date || s.end_date >= t));
+  const mine = now.find(s => D.rosters.some(r => r.kid_id === kidId && r.season_id === s.id));
+  return (mine || now[0] || D.seasons[0] || {}).id;
+}
+
+function renderGameForm() {
+  const main = $('#main');
+  const editId = +(location.hash.split('-')[1] || 0);
+  const editing = editId ? byId('games', editId) : null;
+  if (!D.kids.length || !D.teams.length || !D.seasons.length) {
+    main.innerHTML = `<div class="empty"><h2>Set things up first</h2><p>A game needs a kid, a team and a season. Add them on the <a href="#manage">Manage</a> page.</p></div>`;
+    return;
+  }
+  const draft = !editing && local.get('draft', null);
+  const g = editing || draft || { kid_id: U.kid || D.kids[0].id, game_date: today(), location: 'home', game_type: 'Regular' };
+  if (!editing && !g.season_id) g.season_id = defaultSeason(g.kid_id);
+
+  main.innerHTML = `
+  <h1>${editing ? 'Edit game' : 'Add a game'}</h1>
+  <p class="sub">${editing ? 'Change any number and save.' : 'Type the numbers from the scorebook, or tap + and −. Unsaved work is kept on this device until you save.'}</p>
+  <form id="gameForm" autocomplete="off">
+    <section class="card">
+      <div class="formhead">
+        <label>Kid<select name="kid_id">${D.kids.map(k => `<option value="${k.id}"${k.id === +g.kid_id ? ' selected' : ''}>${esc(k.name)}</option>`).join('')}</select></label>
+        <label>Season<select name="season_id">${D.seasons.map(s => `<option value="${s.id}"${s.id === +g.season_id ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
+        <label>Team<select name="team_id"></select></label>
+        <label>Date<input name="game_date" type="date" required value="${esc(g.game_date || today())}"></label>
+        <label>Opponent<input name="opponent" maxlength="80" value="${esc(g.opponent || '')}" placeholder="Who they played"></label>
+        <label>Where<select name="location">${['home', 'away', 'neutral'].map(v => `<option value="${v}"${g.location === v ? ' selected' : ''}>${v[0].toUpperCase() + v.slice(1)}</option>`).join('')}</select></label>
+        <label>Game type<select name="game_type">${['Regular', 'Tournament', 'Playoff', 'Scrimmage'].map(v => `<option${g.game_type === v ? ' selected' : ''}>${v}</option>`).join('')}</select></label>
+        <label>Team score<input name="team_score" type="number" inputmode="numeric" min="0" max="300" value="${g.team_score ?? ''}"></label>
+        <label>Opponent score<input name="opp_score" type="number" inputmode="numeric" min="0" max="300" value="${g.opp_score ?? ''}"></label>
+        <label class="check"><input name="started" type="checkbox"${g.started ? ' checked' : ''}> Started the game</label>
+      </div>
+      <p class="sub" id="teamHint" style="margin:8px 0 0"></p>
+    </section>
+    <h2>Shooting</h2>
+    <div class="statgrid">${SHOTS.map(([k, n]) => `
+      <div class="stat"><div class="t">${n}<em id="${k}pct"></em></div>
+        <div class="shot">
+          <div class="lab"><span>Made</span>${stepper(k + 'm', g[k + 'm'], n + ' made')}</div>
+          <div class="lab"><span>Tried</span>${stepper(k + 'a', g[k + 'a'], n + ' tried')}</div>
+        </div></div>`).join('')}</div>
+    <h2 style="margin-top:18px">Everything else</h2>
+    <div class="statgrid">${COUNTS.map(([k, n]) => `<div class="stat"><div class="t">${n}</div>${stepper(k, g[k], n)}</div>`).join('')}</div>
+    <section class="card" style="margin-top:16px"><label>Notes<textarea name="notes" maxlength="500" placeholder="Anything to remember about this game">${esc(g.notes || '')}</textarea></label></section>
+    <div class="sticky">
+      <div><span class="big" id="ptsOut">0</span> points <span class="sub" id="lineOut"></span></div>
+      <div class="row">
+        ${editing ? '' : '<button type="button" class="ghost" id="clearBtn">Clear</button>'}
+        <a href="#stats"><button type="button" class="ghost">Cancel</button></a>
+        <button id="saveBtn">${editing ? 'Save changes' : 'Save game'}</button>
+      </div>
+    </div>
+    <p class="err" id="formErr"></p>
+  </form>`;
+
+  const form = $('#gameForm');
+  const val = n => form.elements[n].value;
+  const fillTeams = keep => {
+    const kid = +val('kid_id'), season = +val('season_id');
+    const rostered = D.rosters.filter(r => r.kid_id === kid && r.season_id === season).map(r => r.team_id);
+    const list = rostered.length ? D.teams.filter(t => rostered.includes(t.id) || t.id === +keep) : D.teams;
+    const sel = form.elements.team_id;
+    sel.innerHTML = list.map(t => `<option value="${t.id}">${esc(t.name)}${t.level ? ' · ' + esc(t.level) : ''}</option>`).join('');
+    if (keep && list.some(t => t.id === +keep)) sel.value = keep;
+    $('#teamHint').textContent = rostered.length ? '' : 'This kid has no team for that season yet, so every team is listed. You can link kids to teams on the Manage page.';
+  };
+  fillTeams(g.team_id);
+
+  const num = n => +form.elements[n].value || 0;
+  const update = () => {
+    const pts = 2 * num('fg2m') + 3 * num('fg3m') + num('ftm');
+    $('#ptsOut').textContent = pts;
+    $('#lineOut').textContent = `· ${num('oreb') + num('dreb')} reb · ${num('ast')} ast · ${num('stl')} stl`;
+    for (const [k] of SHOTS) { const a = num(k + 'a'); $(`#${k}pct`).textContent = a ? `${pct(num(k + 'm'), a)}%` : ''; }
+    if (!editing) local.set('draft', collect());
+  };
+  const collect = () => {
+    const o = {};
+    for (const el of form.elements) if (el.name) o[el.name] = el.type === 'checkbox' ? el.checked : el.value;
+    return o;
+  };
+
+  form.addEventListener('click', e => {
+    const b = e.target.closest('[data-step]'); if (!b) return;
+    const [name, d] = b.dataset.step.split(':');
+    const input = form.elements[name];
+    let v = Math.max(0, (+input.value || 0) + +d);
+    input.value = v;
+    // a make is also an attempt; keep made <= tried
+    if (/m$/.test(name) && name !== 'minutes' && +d > 0) { const a = form.elements[name.slice(0, -1) + 'a']; if (+a.value < v) a.value = v; }
+    if (/a$/.test(name) && +d < 0) { const m = form.elements[name.slice(0, -1) + 'm']; if (+m.value > v) m.value = v; }
+    update();
+  });
+  form.addEventListener('input', update);
+  form.elements.kid_id.onchange = () => { form.elements.season_id.value = defaultSeason(+val('kid_id')) || val('season_id'); fillTeams(); update(); };
+  form.elements.season_id.onchange = () => { fillTeams(val('team_id')); update(); };
+  if ($('#clearBtn')) $('#clearBtn').onclick = async () => { if (await confirmBox('Clear this form and start over?', 'Clear')) { local.del('draft'); renderGameForm(); } };
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    const body = collect();
+    for (const [k, n] of SHOTS) if (+body[k + 'm'] > +body[k + 'a']) { $('#formErr').textContent = `${n}: made can't be more than tried.`; return; }
+    $('#saveBtn').disabled = true;
+    try {
+      if (editing) await api(`/api/games/${editing.id}`, { method: 'PUT', body });
+      else await api('/api/games', { method: 'POST', body });
+      if (!editing) local.del('draft');
+      await load();
+      U.kid = +body.kid_id; U.season = 'all'; U.team = 'all'; saveUI();
+      toast(editing ? 'Game updated' : 'Game saved');
+      location.hash = '#stats';
+    } catch (err) { $('#formErr').textContent = err.message; $('#saveBtn').disabled = false; }
+  });
+  update();
+}
+
+function stepper(name, v, label) {
+  return `<div class="step"><button type="button" data-step="${name}:-1" aria-label="${esc(label)} minus one">−</button><input name="${name}" type="number" inputmode="numeric" min="0" max="200" value="${+v || 0}" aria-label="${esc(label)}"><button type="button" data-step="${name}:1" aria-label="${esc(label)} plus one">+</button></div>`;
+}
+
+// ---------- manage ----------
+const ENT = {
+  kids: { title: 'Kids', one: 'kid', fields: [['name', 'Name', 'text', true], ['birth_year', 'Birth year', 'number'], ['color', 'Color', 'color']],
+    label: k => esc(k.name), meta: k => (k.birth_year ? `Born ${k.birth_year}` : '') },
+  teams: { title: 'Teams', one: 'team', fields: [['name', 'Team name', 'text', true], ['kind', 'Type', ['School', 'Travel / AAU', 'Rec league', 'Camp', 'Other']], ['level', 'Level or age group', 'text']],
+    label: t => esc(t.name), meta: t => esc([t.kind, t.level].filter(Boolean).join(' · ')) },
+  seasons: { title: 'Seasons', one: 'season', fields: [['name', 'Season name', 'text', true], ['start_date', 'Starts', 'date', true], ['end_date', 'Ends', 'date']],
+    label: s => esc(s.name), meta: s => `${fmtDate(s.start_date, true)}${s.end_date ? ' to ' + fmtDate(s.end_date, true) : ''}` },
+  rosters: { title: 'Who plays where', one: 'team spot', fields: [['kid_id', 'Kid', 'ref:kids', true], ['team_id', 'Team', 'ref:teams', true], ['season_id', 'Season', 'ref:seasons', true], ['jersey', 'Jersey #', 'text']],
+    label: r => `${esc(byId('kids', r.kid_id)?.name)} on ${esc(byId('teams', r.team_id)?.name)}`, meta: r => `${esc(byId('seasons', r.season_id)?.name)}${r.jersey ? ' · #' + esc(r.jersey) : ''}` },
+};
+
+function field([name, label, type, req], v) {
+  const r = req ? ' required' : '';
+  if (Array.isArray(type)) return `<label>${label}<select name="${name}">${type.map(o => `<option${o === v ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select></label>`;
+  if (type.startsWith('ref:')) { const list = type.slice(4); return `<label>${label}<select name="${name}"${r}>${D[list].map(x => `<option value="${x.id}"${x.id === +v ? ' selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>`; }
+  const extra = type === 'number' ? ' inputmode="numeric" min="1990" max="2100"' : '';
+  const dv = v ?? (type === 'color' ? '#e8590c' : '');
+  return `<label>${label}<input name="${name}" type="${type}"${extra}${r} value="${esc(dv)}"></label>`;
+}
+
+function renderManage() {
+  const hasSample = ['kids', 'teams', 'seasons', 'games'].some(k => D[k].some(x => x.sample));
+  const html = Object.entries(ENT).map(([key, e]) => {
+    const disabled = key === 'rosters' && (!D.kids.length || !D.teams.length || !D.seasons.length);
+    return `<section class="card" id="sec-${key}">
+      <h2>${e.title}</h2>
+      ${key === 'rosters' ? '<p class="sub">Link a kid to a team for a season. A kid can be on more than one team in the same season, like school and travel. The game form uses this to list the right teams.</p>' : ''}
+      <ul class="list">${D[key].map(x => `<li><div><b>${e.label(x)}</b>${x.sample ? '<span class="tag">sample</span>' : ''}<div class="m">${e.meta(x)}</div></div>
+        <div class="row"><button type="button" class="small ghost" data-edit="${key}:${x.id}">Edit</button><button type="button" class="small ghost" data-del="${key}:${x.id}">Delete</button></div></li>`).join('') || `<li class="m">None yet</li>`}</ul>
+      ${disabled ? '<p class="sub">Add a kid, a team and a season first.</p>' : `<form data-form="${key}" class="row" style="margin-top:12px">${e.fields.map(f => field(f)).join('')}<button>Add ${e.one}</button></form>`}
+    </section>`;
+  }).join('');
+
+  $('#main').innerHTML = `
+  <h1>Manage</h1>
+  ${hasSample ? `<div class="banner"><p>You're looking at sample kids, teams and games so you can try things out. Remove them before you enter real games.</p>${can('admin') ? '<button type="button" id="rmSample">Remove sample data</button>' : ''}</div>` : ''}
+  <div class="grid two"><div>${html}</div>
+  <div><section class="card"><h2>Your data</h2>
+    <p class="sub">Download every game as a spreadsheet file (CSV) for Excel or Google Sheets.</p>
+    <a href="/api/export.csv"><button type="button" class="ghost">Download games (CSV)</button></a>
+    ${can('admin') ? `<p class="sub" style="margin-top:14px">A full backup of the database. Keep a copy somewhere safe, or rely on TrueNAS snapshots of the data folder.</p>
+    <a href="/api/backup"><button type="button" class="ghost">Download full backup</button></a>
+    ${hasSample ? '' : '<p class="sub" style="margin-top:14px"><button type="button" class="small ghost" id="addSample">Load sample data again</button></p>'}` : ''}
+  </section></div></div>`;
+
+  const main = $('#main');
+  main.querySelectorAll('[data-form]').forEach(f => f.addEventListener('submit', async e => {
+    e.preventDefault();
+    const key = f.dataset.form; const body = Object.fromEntries(new FormData(f));
+    const editId = f.dataset.editId;
+    try {
+      await api(`/api/${key}${editId ? '/' + editId : ''}`, { method: editId ? 'PUT' : 'POST', body });
+      await load(); toast(editId ? 'Saved' : 'Added'); renderManage();
+      const sec = $('#sec-' + key); if (sec) sec.scrollIntoView({ block: 'nearest' });
+    } catch (err) { toast(err.message); }
+  }));
+  main.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => {
+    const [key, id] = b.dataset.edit.split(':'); const x = byId(key, id); const f = main.querySelector(`[data-form="${key}"]`); if (!f) return;
+    f.innerHTML = ENT[key].fields.map(fl => field(fl, x[fl[0]])).join('') + `<button>Save</button><button type="button" class="ghost" data-cancel>Cancel</button>`;
+    f.dataset.editId = id; f.querySelector('[data-cancel]').onclick = renderManage; f.querySelector('input,select').focus();
+  });
+  main.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
+    const [key, id] = b.dataset.del.split(':');
+    const n = key === 'rosters' ? 0 : D.games.filter(g => g[{ kids: 'kid_id', teams: 'team_id', seasons: 'season_id' }[key]] === +id).length;
+    if (n) { toast(`That ${ENT[key].one} has ${n} game${n === 1 ? '' : 's'}. Delete or move those games first.`); return; }
+    if (!await confirmBox(`Delete this ${ENT[key].one}?`)) return;
+    try { await api(`/api/${key}/${id}`, { method: 'DELETE' }); await load(); toast('Deleted'); renderManage(); } catch (err) { toast(err.message); }
+  });
+  if ($('#rmSample')) $('#rmSample').onclick = async () => {
+    if (!await confirmBox('Remove all sample kids, teams, seasons and games? Anything you added yourself stays.', 'Remove')) return;
+    try { await api('/api/sample', { method: 'DELETE' }); await load(); toast('Sample data removed'); renderManage(); } catch (err) { toast(err.message); }
+  };
+  if ($('#addSample')) $('#addSample').onclick = async () => {
+    try { await api('/api/sample', { method: 'POST' }); await load(); toast('Sample data loaded'); renderManage(); } catch (err) { toast(err.message); }
+  };
+}
+
+// ---------- account and users ----------
+async function renderAccount() {
+  const main = $('#main');
+  main.innerHTML = `
+  <h1>${can('admin') ? 'Users and account' : 'Account'}</h1>
+  <div class="grid two">
+    <div id="usersBox">${can('admin') ? '<section class="card"><p class="loading">Loading users…</p></section>' : ''}</div>
+    <div>
+      <section class="card"><h2>Signed in as ${esc(me.display_name || me.username)}</h2><p class="sub">Role: ${esc(me.role)}</p>
+        <button type="button" class="ghost" id="logout">Sign out</button></section>
+      <section class="card"><h2>Change your password</h2>
+        <form id="pwForm" class="grid">
+          <label>Current password<input name="current" type="password" autocomplete="current-password" required></label>
+          <label>New password (10+ characters)<input name="next" type="password" autocomplete="new-password" minlength="10" required></label>
+          <button>Change password</button><p class="err" id="pwErr"></p>
+        </form></section>
+    </div>
+  </div>`;
+  $('#logout').onclick = async () => { try { await api('/api/logout', { method: 'POST' }); } catch { /* ignore */ } me = null; renderLogin(); };
+  $('#pwForm').addEventListener('submit', async e => {
+    e.preventDefault(); const f = new FormData(e.target);
+    try { await api('/api/password', { method: 'POST', body: { current: f.get('current'), next: f.get('next') } }); e.target.reset(); $('#pwErr').textContent = ''; toast('Password changed'); }
+    catch (err) { $('#pwErr').textContent = err.message; }
+  });
+  if (can('admin')) renderUsers();
+}
+
+const ROLES = [['editor', 'Editor: enters and edits stats'], ['viewer', 'Viewer: sees stats only'], ['admin', 'Admin: everything, plus users and backups']];
+async function renderUsers() {
+  let users;
+  try { users = await api('/api/users'); } catch (e) { $('#usersBox').innerHTML = `<section class="card"><p class="err">${esc(e.message)}</p></section>`; return; }
+  $('#usersBox').innerHTML = `<section class="card"><h2>Users</h2>
+    <ul class="list">${users.map(u => `<li><div><b>${esc(u.display_name || u.username)}</b><div class="m">${esc(u.username)} · ${esc(u.role)}</div></div>
+      <div class="row"><button type="button" class="small ghost" data-uedit="${u.id}">Edit</button>${u.id === me.id ? '' : `<button type="button" class="small ghost" data-udel="${u.id}">Delete</button>`}</div></li>`).join('')}</ul>
+    <h3 style="margin-top:16px" id="uFormTitle">Add a user</h3>
+    <form id="uForm" class="grid">
+      <label>Username<input name="username" autocapitalize="none" required pattern="[A-Za-z0-9._\\-]{2,40}"></label>
+      <label>Display name<input name="display_name" maxlength="60"></label>
+      <label>Role<select name="role">${ROLES.map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</select></label>
+      <label><span id="pwLabel">Password (10+ characters)</span><input name="password" type="password" autocomplete="new-password" minlength="10" required></label>
+      <div class="row"><button id="uSave">Add user</button><button type="button" class="ghost" id="uCancel" hidden>Cancel</button></div>
+      <p class="err" id="uErr"></p>
+    </form></section>`;
+  const form = $('#uForm');
+  let editing = null;
+  document.querySelectorAll('[data-uedit]').forEach(b => b.onclick = () => {
+    const u = users.find(x => x.id === +b.dataset.uedit); editing = u;
+    form.elements.username.value = u.username; form.elements.username.disabled = true;
+    form.elements.display_name.value = u.display_name; form.elements.role.value = u.role;
+    form.elements.password.required = false; form.elements.password.value = '';
+    $('#pwLabel').textContent = 'New password (leave blank to keep)'; $('#uSave').textContent = 'Save user'; $('#uCancel').hidden = false;
+    $('#uFormTitle').textContent = `Edit ${u.username}`; form.elements.display_name.focus();
+  });
+  $('#uCancel').onclick = renderUsers;
+  document.querySelectorAll('[data-udel]').forEach(b => b.onclick = async () => {
+    const u = users.find(x => x.id === +b.dataset.udel);
+    if (!await confirmBox(`Delete the user ${u.username}? They won't be able to sign in.`)) return;
+    try { await api(`/api/users/${u.id}`, { method: 'DELETE' }); toast('User deleted'); renderUsers(); } catch (e) { toast(e.message); }
+  });
+  form.addEventListener('submit', async e => {
+    e.preventDefault(); const body = Object.fromEntries(new FormData(form));
+    try {
+      if (editing) { await api(`/api/users/${editing.id}`, { method: 'PUT', body }); toast('User saved'); }
+      else { await api('/api/users', { method: 'POST', body }); toast('User added'); }
+      if (editing && editing.id === me.id) me = await api('/api/me');
+      renderNav(); renderUsers();
+    } catch (err) { $('#uErr').textContent = err.message; }
+  });
+}
+
+// ---------- start ----------
+(async () => {
+  try { me = await api('/api/me'); await load(); render(); }
+  catch (e) { if (!me) renderLogin(); else $('#main').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+})();
+}

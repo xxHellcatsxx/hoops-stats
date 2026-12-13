@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#e8590c">
+<title>Hoops stats</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header id="top" hidden>
+  <div class="bar">
+    <a class="brand" href="#stats"><img src="icon.svg" alt="" width="28" height="28"> Hoops stats</a>
+    <nav id="nav"></nav>
+  </div>
+  <div id="kids" class="kids" role="tablist" aria-label="Choose a kid"></div>
+</header>
+<main id="main"><p class="loading">Loading…</p></main>
+<div id="toast" role="status" aria-live="polite"></div>
+<div id="modal" class="modal" hidden><div class="sheet" role="dialog" aria-modal="true"><p id="modalText"></p><div class="row end"><button id="modalNo" class="ghost">Cancel</button><button id="modalYes" class="danger">Delete</button></div></div></div>
+<script src="app.js"></script>
+</body>
+</html>
