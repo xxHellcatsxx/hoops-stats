@@ -1,0 +1,92 @@
+// End-to-end check of the API. Run: node test/smoke.mjs  (starts its own server on a temp data folder)
+import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import assert from 'node:assert/strict';
+
+const dir = mkdtempSync(join(tmpdir(), 'hoops-'));
+const PORT = 18080 + Math.floor(Math.random() * 1000);
+const srv = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'app/server.js'], {
+  env: { ...process.env, PORT: String(PORT), DATA_DIR: dir, ADMIN_USERNAME: 'admin', ADMIN_PASSWORD: 'correct-horse-1' }, stdio: ['ignore', 'pipe', 'inherit'],
+});
+await new Promise(r => srv.stdout.on('data', d => { if (String(d).includes('listening')) r(); }));
+const base = `http://127.0.0.1:${PORT}`;
+const jar = {};
+async function call(path, { method = 'GET', body, who = 'admin', header = true } = {}) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (header) headers['X-Hoops'] = '1';
+  if (jar[who]) headers.Cookie = jar[who];
+  const r = await fetch(base + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  const sc = r.headers.get('set-cookie'); if (sc) jar[who] = sc.split(';')[0];
+  const ct = r.headers.get('content-type') || '';
+  return { status: r.status, data: ct.includes('json') ? await r.json() : await r.text() };
+}
+let ok = 0; const t = (name, fn) => fn().then(() => { ok++; console.log('ok  ', name); });
+try {
+  await t('needs login', async () => assert.equal((await call('/api/data')).status, 401));
+  await t('wrong password refused', async () => assert.equal((await call('/api/login', { method: 'POST', body: { username: 'admin', password: 'nope' }, who: 'x' })).status, 401));
+  await t('write without header refused', async () => assert.equal((await call('/api/login', { method: 'POST', body: {}, header: false })).status, 403));
+  await t('admin login', async () => assert.equal((await call('/api/login', { method: 'POST', body: { username: 'admin', password: 'correct-horse-1' } })).status, 200));
+  let data;
+  await t('sample data loaded', async () => { data = (await call('/api/data')).data; assert.equal(data.kids.length, 2); assert.ok(data.games.length >= 20); });
+  await t('sample makes <= attempts', async () => { for (const g of data.games) { assert.ok(g.fg2m <= g.fg2a && g.fg3m <= g.fg3a && g.ftm <= g.fta); } });
+  let kid, team, season;
+  await t('add kid, team, season, roster', async () => {
+    kid = (await call('/api/kids', { method: 'POST', body: { name: 'Real Kid', color: '#123456' } })).data;
+    team = (await call('/api/teams', { method: 'POST', body: { name: 'Varsity', kind: 'School' } })).data;
+    season = (await call('/api/seasons', { method: 'POST', body: { name: '2026–27', start_date: '2026-11-01', end_date: '2027-03-01' } })).data;
+    const r = await call('/api/rosters', { method: 'POST', body: { kid_id: kid.id, team_id: team.id, season_id: season.id, jersey: '3' } });
+    assert.equal(r.status, 201);
+  });
+  await t('bad season dates refused', async () => assert.equal((await call('/api/seasons', { method: 'POST', body: { name: 'x', start_date: '2026-11-01', end_date: '2026-01-01' } })).status, 400));
+  await t('makes > attempts refused', async () => assert.equal((await call('/api/games', { method: 'POST', body: { kid_id: kid.id, team_id: team.id, season_id: season.id, game_date: '2026-12-10', fg2m: 3, fg2a: 2 } })).status, 400));
+  let game;
+  await t('add game', async () => {
+    const r = await call('/api/games', { method: 'POST', body: { kid_id: kid.id, team_id: team.id, season_id: season.id, game_date: '2026-12-10', opponent: 'Rivals', fg2m: 3, fg2a: 7, fg3m: 1, fg3a: 4, ftm: 2, fta: 2, oreb: 1, dreb: 4, ast: 2, pf: 3, started: true, team_score: 40, opp_score: 33 } });
+    assert.equal(r.status, 201); game = r.data; assert.equal(game.started, 1);
+  });
+  await t('edit game', async () => {
+    const r = await call(`/api/games/${game.id}`, { method: 'PUT', body: { ...game, ftm: 1 } });
+    assert.equal(r.status, 200); assert.equal(r.data.ftm, 1);
+  });
+  await t('csv export has points', async () => {
+    const r = await call('/api/export.csv'); assert.equal(r.status, 200);
+    const row = r.data.split('\n').find(l => l.includes('Rivals')); assert.ok(row.split(',').includes('10')); // 2*3+3*1+1
+  });
+  await t('cannot delete kid with games', async () => assert.equal((await call(`/api/kids/${kid.id}`, { method: 'DELETE' })).status, 409));
+  await t('add editor and viewer', async () => {
+    assert.equal((await call('/api/users', { method: 'POST', body: { username: 'mom', password: 'longpassword1', role: 'editor' } })).status, 201);
+    assert.equal((await call('/api/users', { method: 'POST', body: { username: 'grandpa', password: 'longpassword2', role: 'viewer' } })).status, 201);
+  });
+  await t('editor can add games, not users', async () => {
+    await call('/api/login', { method: 'POST', body: { username: 'MOM', password: 'longpassword1' }, who: 'mom' });
+    assert.equal((await call('/api/games', { method: 'POST', who: 'mom', body: { kid_id: kid.id, team_id: team.id, season_id: season.id, game_date: '2026-12-12' } })).status, 201);
+    assert.equal((await call('/api/users', { who: 'mom' })).status, 403);
+  });
+  await t('viewer is read-only', async () => {
+    await call('/api/login', { method: 'POST', body: { username: 'grandpa', password: 'longpassword2' }, who: 'gp' });
+    assert.equal((await call('/api/data', { who: 'gp' })).status, 200);
+    assert.equal((await call('/api/games', { method: 'POST', who: 'gp', body: {} })).status, 403);
+  });
+  await t('cross-site origin blocked', async () => {
+    const r = await fetch(base + '/api/kids', { method: 'POST', headers: { 'X-Hoops': '1', 'Content-Type': 'application/json', Origin: 'https://evil.example', Cookie: jar.admin }, body: '{"name":"x"}' });
+    assert.equal(r.status, 403);
+  });
+  await t('remove sample keeps real data', async () => {
+    await call('/api/sample', { method: 'DELETE' });
+    const d = (await call('/api/data')).data;
+    assert.deepEqual(d.kids.map(k => k.name), ['Real Kid']); assert.equal(d.games.length, 2);
+  });
+  await t('backup downloads', async () => { const r = await call('/api/backup'); assert.equal(r.status, 200); assert.ok(r.data.startsWith('SQLite format 3')); });
+  await t('static files and headers', async () => {
+    const r = await fetch(base + '/'); assert.equal(r.status, 200); assert.ok(r.headers.get('content-security-policy'));
+    assert.equal((await fetch(base + '/../app/server.js')).status, 404);
+  });
+  await t('login throttled after repeated failures', async () => {
+    let last; for (let i = 0; i < 10; i++) last = await call('/api/login', { method: 'POST', body: { username: 'admin', password: 'bad' }, who: 'z' });
+    assert.equal(last.status, 429);
+  });
+  console.log(`\n${ok} checks passed`);
+} catch (e) { console.error('FAIL', e); process.exitCode = 1; }
+finally { srv.kill(); rmSync(dir, { recursive: true, force: true }); }
