@@ -1,0 +1,19 @@
+services:
+  hoops:
+    build: .
+    image: hoops-stats:latest
+    container_name: hoops-stats
+    restart: unless-stopped
+    user: "568:568"            # TrueNAS "apps" user; it must own the data folder
+    ports:
+      - "8080:8080"            # change the left side if 8080 is taken
+    env_file: .env
+    volumes:
+      - ${DATA_PATH:-./data}:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
