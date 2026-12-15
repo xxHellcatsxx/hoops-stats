@@ -44,7 +44,7 @@ The repo is private, so the image is private too. Pick one:
 | Image | Repository | `ghcr.io/xxhellcatsxx/hoops-stats` |
 | | Tag | `latest` |
 | | Pull policy | Always pull an image even if it's present on the host |
-| Container | Environment variables | `ADMIN_USERNAME` = your login, `ADMIN_PASSWORD` = 10+ characters, `SEED_SAMPLE` = `true` |
+| Container | Environment variables | `ADMIN_USERNAME` = your login, `ADMIN_PASSWORD` = 10+ characters, `SEED_SAMPLE` = `true`, and optionally `PUBLIC_VIEW` = `false` to require a login just to look |
 | | Restart policy | Unless stopped |
 | Security context | Custom user | on, UID `568`, GID `568` |
 | Network | Ports | host port `8080` → container port `8080`, TCP |
@@ -67,6 +67,10 @@ Every push to `main` publishes a new `latest` image. To pick it up, open the app
 
 If you'd rather update on purpose, tag a release in GitHub (for example `v1.0.0`), and set the image tag to `1.0.0` instead of `latest`. Change the tag in **Edit** to move to a new release.
 
+## Who can see the stats
+
+By default anyone who can open the site sees the stats pages without signing in, and only signed-in editors and admins can add or change things. To require a login just to look, add `PUBLIC_VIEW` = `false` to the environment (in the YAML or the form), then Stop and Start the app.
+
 ## Reaching it from outside
 
-Same as the main README: use your UniFi VPN or Tailscale, or put it behind your HTTPS reverse proxy and set `COOKIE_SECURE` and `TRUST_PROXY` to `true`. Don't forward port 8080 on your router.
+Same as the main README: use your UniFi VPN or Tailscale, or put it behind your HTTPS reverse proxy and set `COOKIE_SECURE` and `TRUST_PROXY` to `true`. Don't forward port 8080 on your router. If you use a reverse proxy and leave `PUBLIC_VIEW` on, anyone with the address can see the kids' stats.

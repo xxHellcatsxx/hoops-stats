@@ -33,7 +33,12 @@ async function api(path, opts = {}) {
   const init = { method: opts.method || 'GET', headers: { 'X-Hoops': '1' }, credentials: 'same-origin' };
   if (opts.body !== undefined) { init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(opts.body); }
   const r = await fetch(path, init);
-  if (r.status === 401 && path !== '/api/login') { me = null; renderLogin(); throw new Error('Please sign in'); }
+  if (r.status === 401 && path !== '/api/login') {
+    // Signed out or the sign-in ran out: back to the public view if there is one, or the sign-in form.
+    me = PUBLIC ? GUEST : null;
+    if (PUBLIC) { location.hash = '#stats'; render(); } else renderLogin();
+    throw new Error('Please sign in');
+  }
   const ct = r.headers.get('content-type') || '';
   const data = ct.includes('json') ? await r.json() : await r.text();
   if (!r.ok) throw new Error((data && data.error) || `Request failed (${r.status})`);
@@ -42,11 +47,14 @@ async function api(path, opts = {}) {
 
 // ---------- state ----------
 let me = null;
+let PUBLIC = false;
+const GUEST = { id: 0, username: '', display_name: 'Visitor', role: 'guest', guest: true };
 const D = { kids: [], teams: [], seasons: [], rosters: [], games: [] };
 const U = Object.assign({ kid: null, season: 'all', team: 'all', stat: 'pts', mode: 'avg' }, local.get('ui', {}));
 const saveUI = () => local.set('ui', U);
 const byId = (list, id) => D[list].find(x => x.id === +id);
-const can = role => me && ({ viewer: 1, editor: 2, admin: 3 }[me.role] >= { viewer: 1, editor: 2, admin: 3 }[role]);
+const RANK = { guest: 0, viewer: 1, editor: 2, admin: 3 };
+const can = role => !!me && RANK[me.role] >= RANK[role];
 
 async function load() {
   Object.assign(D, await api('/api/data'));
@@ -87,7 +95,8 @@ function renderNav() {
   const route = currentRoute();
   const links = [['stats', 'Stats']];
   if (can('editor')) links.push(['game', 'Add game'], ['manage', 'Manage']);
-  links.push(['account', can('admin') ? 'Users' : 'Account']);
+  if (me.guest) links.push(['login', 'Sign in']);
+  else links.push(['account', can('admin') ? 'Users' : 'Account']);
   $('#nav').innerHTML = links.map(([h, t]) => `<a href="#${h}"${route === h ? ' aria-current="page"' : ''}>${t}</a>`).join('');
   const showKids = route === 'stats' && D.kids.length > 0;
   $('#kids').hidden = !showKids;
@@ -102,8 +111,9 @@ const currentRoute = () => (location.hash.replace('#', '').split('-')[0] || 'sta
 
 function render() {
   if (!me) return renderLogin();
-  renderNav();
   const r = currentRoute();
+  if (me.guest && (r === 'login' || r === 'account' || r === 'game' || r === 'manage')) return renderLogin();
+  renderNav();
   if (r === 'game' && can('editor')) return renderGameForm();
   if (r === 'manage' && can('editor')) return renderManage();
   if (r === 'account') return renderAccount();
@@ -117,7 +127,7 @@ function renderLogin() {
   $('#main').innerHTML = `
   <div class="login"><form class="card" id="loginForm">
     <img src="icon.svg" alt="" width="48" height="48">
-    <h1>Hoops stats</h1><p class="sub">Sign in to see and enter game stats.</p>
+    <h1>Hoops stats</h1><p class="sub">${PUBLIC ? 'Sign in to enter games or manage the app. <a href="#stats">Back to the stats</a>' : 'Sign in to see and enter game stats.'}</p>
     <label>Username<input name="username" autocomplete="username" autocapitalize="none" required></label><br>
     <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
     <p class="err" id="loginErr"></p>
@@ -128,7 +138,8 @@ function renderLogin() {
     const f = new FormData(e.target);
     try {
       me = await api('/api/login', { method: 'POST', body: { username: f.get('username'), password: f.get('password') } });
-      await load(); render();
+      await load();
+      if (location.hash === '#login') location.hash = '#stats'; else render();
     } catch (err) { $('#loginErr').textContent = err.message; }
   });
 }
@@ -516,7 +527,10 @@ async function renderAccount() {
         </form></section>
     </div>
   </div>`;
-  $('#logout').onclick = async () => { try { await api('/api/logout', { method: 'POST' }); } catch { /* ignore */ } me = null; renderLogin(); };
+  $('#logout').onclick = async () => {
+    try { await api('/api/logout', { method: 'POST' }); } catch { /* ignore */ }
+    if (PUBLIC) { me = GUEST; await load(); location.hash = '#stats'; render(); } else { me = null; renderLogin(); }
+  };
   $('#pwForm').addEventListener('submit', async e => {
     e.preventDefault(); const f = new FormData(e.target);
     try { await api('/api/password', { method: 'POST', body: { current: f.get('current'), next: f.get('next') } }); e.target.reset(); $('#pwErr').textContent = ''; toast('Password changed'); }
@@ -570,7 +584,14 @@ async function renderUsers() {
 
 // ---------- start ----------
 (async () => {
-  try { me = await api('/api/me'); await load(); render(); }
-  catch (e) { if (!me) renderLogin(); else $('#main').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+  try { PUBLIC = !!(await (await fetch('/api/config')).json()).public_view; } catch { PUBLIC = false; }
+  try {
+    const r = await fetch('/api/me', { credentials: 'same-origin' });
+    if (r.ok) me = await r.json();
+    else if (r.status === 401 && PUBLIC) me = GUEST;
+    else if (r.status === 401) return renderLogin();
+    else throw new Error(`The server answered ${r.status}`);
+    await load(); render();
+  } catch (e) { $('#main').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
 })();
 }

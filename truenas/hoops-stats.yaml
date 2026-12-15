@@ -11,6 +11,7 @@ services:
     environment:
       ADMIN_USERNAME: mike                            # CHANGE: your admin login
       ADMIN_PASSWORD: "change-me-to-something-long"   # CHANGE: 10+ characters; remove after the first start
+      PUBLIC_VIEW: "true"                             # anyone who can open the site sees the stats; "false" = login for everything
       SEED_SAMPLE: "true"
       COOKIE_SECURE: "false"                          # "true" once it's behind your HTTPS reverse proxy
       TRUST_PROXY: "false"                            # "true" once it's only reachable through that proxy

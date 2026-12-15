@@ -13,6 +13,8 @@ const COOKIE_SECURE = /^(1|true|yes)$/i.test(process.env.COOKIE_SECURE || '');
 const TRUST_PROXY = /^(1|true|yes)$/i.test(process.env.TRUST_PROXY || '');
 const SESSION_DAYS = +(process.env.SESSION_DAYS || 30);
 const SEED_SAMPLE = !/^(0|false|no)$/i.test(process.env.SEED_SAMPLE || 'true');
+// Anyone can read the stats pages without signing in, unless PUBLIC_VIEW=false.
+const PUBLIC_VIEW = !/^(0|false|no)$/i.test(process.env.PUBLIC_VIEW || 'true');
 const PUBLIC = path.join(__dirname, 'public');
 const COOKIE = COOKIE_SECURE ? '__Host-hoops_sid' : 'hoops_sid';
 
@@ -262,6 +264,7 @@ async function api(req, res, url) {
   }
 
   if (p === '/api/health') return send(res, 200, { ok: true });
+  if (p === '/api/config' && method === 'GET') return send(res, 200, { public_view: PUBLIC_VIEW });
 
   if (p === '/api/login' && method === 'POST') {
     const ip = clientIp(req);
@@ -278,7 +281,15 @@ async function api(req, res, url) {
   }
 
   const user = sessionUser(req);
-  if (!user) throw new HttpError(401, 'Please sign in');
+  if (!user) {
+    // Visitors who aren't signed in can read the stats when public viewing is on, nothing else.
+    if (PUBLIC_VIEW && p === '/api/data' && method === 'GET') {
+      const d = allData();
+      d.games = d.games.map(({ created_by: _c, ...g }) => g);
+      return send(res, 200, d);
+    }
+    throw new HttpError(401, 'Please sign in');
+  }
   const must = role => { if (ROLE_RANK[user.role] < ROLE_RANK[role]) throw new HttpError(403, 'Your account can only view stats'); };
 
   if (p === '/api/logout' && method === 'POST') {
@@ -413,6 +424,6 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => console.log(`Hoops stats listening on :${PORT} (data in ${DATA_DIR})`));
+server.listen(PORT, () => console.log(`Hoops stats listening on :${PORT} (data in ${DATA_DIR}; public viewing ${PUBLIC_VIEW ? 'on' : 'off'})`));
 const stop = () => { server.close(); try { db.close(); } catch {} process.exit(0); };
 process.on('SIGTERM', stop); process.on('SIGINT', stop);

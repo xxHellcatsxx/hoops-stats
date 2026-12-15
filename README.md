@@ -7,7 +7,8 @@ A small self-hosted web app for tracking kids' basketball box scores across seas
 - **Seasons** with start and end dates, plus a career view across all of them.
 - **Full box score per game**: 2-pointers and 3-pointers made and tried, free throws made and tried, offensive and defensive rebounds, assists, steals, blocks, turnovers, fouls, minutes, starts, score and notes. Points and percentages are worked out for you.
 - **Stats pages**: per-game averages and totals, filters by season and team, a season-by-season table with a career row, a game log, where the points come from, and a game-by-game trend chart.
-- **Logins with roles**: admin (everything, plus users and backups), editor (enters and edits games), viewer (sees stats only).
+- **Open stats pages**: anyone who can reach the site can look at the stats without signing in (turn this off with `PUBLIC_VIEW=false`).
+- **Logins with roles**: admin (everything, plus users and backups), editor (enters and edits games), viewer (sees stats only, useful when `PUBLIC_VIEW` is off). Visitors who aren't signed in can't add, change or download anything.
 - **Works on a phone or a desktop.** Game entry has big + and − buttons and keeps an unsaved game on the device until it's saved.
 - **CSV download** of every game, and a one-click full database backup.
 
@@ -59,6 +60,8 @@ You have two good options. Either way, **don't forward port 8080 on your router*
 
   `COOKIE_SECURE` makes sign-in cookies HTTPS-only. `TRUST_PROXY` lets the app see the visitor's real address, so the login lockout (8 failed tries per address, 15 minutes) works per person and not per proxy. Only turn `TRUST_PROXY` on when the app is reachable only through the proxy.
 
+If the app is reachable from outside your home with `PUBLIC_VIEW` on (through a reverse proxy, say), anyone with the address can see the kids' stats. Set `PUBLIC_VIEW=false` if that isn't what you want. Over a VPN only your own devices can reach it.
+
 Phones can add the site to the home screen and it opens like an app.
 
 ## Backups
@@ -87,6 +90,7 @@ The database upgrades itself on start when a new version changes it.
 | --- | --- | --- |
 | `DATA_PATH` | `./data` | Folder on the host for the database (compose only) |
 | `ADMIN_USERNAME`, `ADMIN_PASSWORD` | none | Create the first admin. Used only when there are no users yet |
+| `PUBLIC_VIEW` | `true` | Anyone who can open the site sees the stats pages without signing in. `false` requires a login for everything |
 | `SEED_SAMPLE` | `true` | Load sample data on first start |
 | `COOKIE_SECURE` | `false` | HTTPS-only sign-in cookies. Turn on behind HTTPS |
 | `TRUST_PROXY` | `false` | Read the visitor's address from the proxy |

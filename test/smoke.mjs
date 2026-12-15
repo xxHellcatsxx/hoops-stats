@@ -5,13 +5,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 
-const dir = mkdtempSync(join(tmpdir(), 'hoops-'));
-const PORT = 18080 + Math.floor(Math.random() * 1000);
-const srv = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'app/server.js'], {
-  env: { ...process.env, PORT: String(PORT), DATA_DIR: dir, ADMIN_USERNAME: 'admin', ADMIN_PASSWORD: 'correct-horse-1' }, stdio: ['ignore', 'pipe', 'inherit'],
-});
-await new Promise(r => srv.stdout.on('data', d => { if (String(d).includes('listening')) r(); }));
-const base = `http://127.0.0.1:${PORT}`;
+async function startServer(extra = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'hoops-'));
+  const port = 18080 + Math.floor(Math.random() * 1000);
+  const proc = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'app/server.js'], {
+    env: { ...process.env, PUBLIC_VIEW: '', PORT: String(port), DATA_DIR: dir, ADMIN_USERNAME: 'admin', ADMIN_PASSWORD: 'correct-horse-1', ...extra }, stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  await new Promise(r => proc.stdout.on('data', d => { if (String(d).includes('listening')) r(); }));
+  return { proc, dir, base: `http://127.0.0.1:${port}`, stop() { proc.kill(); rmSync(dir, { recursive: true, force: true }); } };
+}
+const main = await startServer();
+const base = main.base;
 const jar = {};
 async function call(path, { method = 'GET', body, who = 'admin', header = true } = {}) {
   const headers = { 'Content-Type': 'application/json' };
@@ -24,7 +28,19 @@ async function call(path, { method = 'GET', body, who = 'admin', header = true }
 }
 let ok = 0; const t = (name, fn) => fn().then(() => { ok++; console.log('ok  ', name); });
 try {
-  await t('needs login', async () => assert.equal((await call('/api/data')).status, 401));
+  await t('visitors can read stats by default', async () => {
+    assert.equal((await call('/api/config')).data.public_view, true);
+    const r = await call('/api/data', { who: 'guest' }); assert.equal(r.status, 200); assert.equal(r.data.kids.length, 2);
+    assert.ok(r.data.games.every(g => !('created_by' in g)));
+  });
+  await t('visitors cannot change anything', async () => {
+    assert.equal((await call('/api/me', { who: 'guest' })).status, 401);
+    assert.equal((await call('/api/kids', { method: 'POST', who: 'guest', body: { name: 'x' } })).status, 401);
+    assert.equal((await call('/api/games/1', { method: 'DELETE', who: 'guest' })).status, 401);
+    assert.equal((await call('/api/users', { who: 'guest' })).status, 401);
+    assert.equal((await call('/api/export.csv', { who: 'guest' })).status, 401);
+    assert.equal((await call('/api/backup', { who: 'guest' })).status, 401);
+  });
   await t('wrong password refused', async () => assert.equal((await call('/api/login', { method: 'POST', body: { username: 'admin', password: 'nope' }, who: 'x' })).status, 401));
   await t('write without header refused', async () => assert.equal((await call('/api/login', { method: 'POST', body: {}, header: false })).status, 403));
   await t('admin login', async () => assert.equal((await call('/api/login', { method: 'POST', body: { username: 'admin', password: 'correct-horse-1' } })).status, 200));
@@ -87,6 +103,13 @@ try {
     let last; for (let i = 0; i < 10; i++) last = await call('/api/login', { method: 'POST', body: { username: 'admin', password: 'bad' }, who: 'z' });
     assert.equal(last.status, 429);
   });
+  await t('PUBLIC_VIEW=false needs a sign-in', async () => {
+    const priv = await startServer({ PUBLIC_VIEW: 'false' });
+    try {
+      assert.equal((await (await fetch(priv.base + '/api/config')).json()).public_view, false);
+      assert.equal((await fetch(priv.base + '/api/data')).status, 401);
+    } finally { priv.stop(); }
+  });
   console.log(`\n${ok} checks passed`);
 } catch (e) { console.error('FAIL', e); process.exitCode = 1; }
-finally { srv.kill(); rmSync(dir, { recursive: true, force: true }); }
+finally { main.stop(); }
