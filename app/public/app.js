@@ -65,8 +65,8 @@ async function load() {
 // FG (field goals) = 2-pointers + 3-pointers. Points = 2 x 2PM + 3 x 3PM + FTM.
 const line = g => {
   const o = {};
-  for (const k of ['minutes', 'fg2m', 'fg2a', 'fg3m', 'fg3a', 'ftm', 'fta', 'oreb', 'dreb', 'ast', 'stl', 'blk', 'tov', 'pf']) o[k] = +g[k] || 0;
-  o.fgm = o.fg2m + o.fg3m; o.fga = o.fg2a + o.fg3a; o.reb = o.oreb + o.dreb; o.pts = 2 * o.fg2m + 3 * o.fg3m + o.ftm;
+  for (const k of ['minutes', 'fg2m', 'fg2a', 'fg3m', 'fg3a', 'ftm', 'fta', 'reb', 'ast', 'stl', 'blk', 'tov', 'pf']) o[k] = +g[k] || 0;
+  o.fgm = o.fg2m + o.fg3m; o.fga = o.fg2a + o.fg3a; o.pts = 2 * o.fg2m + 3 * o.fg3m + o.ftm;
   return o;
 };
 const total = games => {
@@ -127,7 +127,7 @@ function renderLogin() {
   $('#main').innerHTML = `
   <div class="login"><form class="card" id="loginForm">
     <img src="icon.svg" alt="" width="48" height="48">
-    <h1>Hoops stats</h1><p class="sub">${PUBLIC ? 'Sign in to enter games or manage the app. <a href="#stats">Back to the stats</a>' : 'Sign in to see and enter game stats.'}</p>
+    <h1>Hoops</h1><p class="sub">${PUBLIC ? 'Sign in to enter games or manage the app. <a href="#stats">Back to the stats</a>' : 'Sign in to see and enter game stats.'}</p>
     <label>Username<input name="username" autocomplete="username" autocapitalize="none" required></label><br>
     <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
     <p class="err" id="loginErr"></p>
@@ -168,7 +168,7 @@ function renderStats() {
   const sample = kid.sample ? ' <span class="tag">sample</span>' : '';
 
   const kpis = [
-    ['Points', per(t, 'pts'), `${t.pts || 0} total`, true], ['Rebounds', per(t, 'reb'), `${per(t, 'oreb')} off, ${per(t, 'dreb')} def`],
+    ['Points', per(t, 'pts'), `${t.pts || 0} total`, true], ['Rebounds', per(t, 'reb'), `${t.reb || 0} total`],
     ['Assists', per(t, 'ast'), `${t.ast || 0} total`], ['Steals', per(t, 'stl'), `${t.stl || 0} total`],
     ['Blocks', per(t, 'blk'), `${t.blk || 0} total`], ['Turnovers', per(t, 'tov'), `${t.tov || 0} total`], ['Fouls', per(t, 'pf'), `${t.pf || 0} total`],
     ['FG%', pct(t.fgm, t.fga), `${t.fgm || 0} of ${t.fga || 0}`], ['2PT%', pct(t.fg2m, t.fg2a), `${t.fg2m || 0} of ${t.fg2a || 0}`],
@@ -244,9 +244,9 @@ function seasonTable(all) {
     .sort((a, b) => (b.s.start_date || '').localeCompare(a.s.start_date || '') || a.tm.name.localeCompare(b.tm.name));
   const avg = U.mode === 'avg';
   const v = (t, k) => (avg ? per(t, k) : t[k]);
-  const cells = t => `<td>${t.gp}</td><td>${v(t, 'pts')}</td><td>${v(t, 'reb')}</td><td>${v(t, 'oreb')}</td><td>${v(t, 'dreb')}</td><td>${v(t, 'ast')}</td><td>${v(t, 'stl')}</td><td>${v(t, 'blk')}</td><td>${v(t, 'tov')}</td><td>${v(t, 'pf')}</td>
+  const cells = t => `<td>${t.gp}</td><td>${v(t, 'pts')}</td><td>${v(t, 'reb')}</td><td>${v(t, 'ast')}</td><td>${v(t, 'stl')}</td><td>${v(t, 'blk')}</td><td>${v(t, 'tov')}</td><td>${v(t, 'pf')}</td>
     <td>${t.fgm}-${t.fga}</td><td>${pct(t.fgm, t.fga)}</td><td>${t.fg2m}-${t.fg2a}</td><td>${pct(t.fg2m, t.fg2a)}</td><td>${t.fg3m}-${t.fg3a}</td><td>${pct(t.fg3m, t.fg3a)}</td><td>${t.ftm}-${t.fta}</td><td>${pct(t.ftm, t.fta)}</td><td>${v(t, 'minutes')}</td>`;
-  return `<table><thead><tr><th>Season</th><th class="l">Team</th><th>GP</th><th>PTS</th><th>REB</th><th>OREB</th><th>DREB</th><th>AST</th><th>STL</th><th>BLK</th><th>TO</th><th>PF</th><th>FG</th><th>FG%</th><th>2PT</th><th>2P%</th><th>3PT</th><th>3P%</th><th>FT</th><th>FT%</th><th>MIN</th></tr></thead>
+  return `<table><thead><tr><th>Season</th><th class="l">Team</th><th>GP</th><th>PTS</th><th>REB</th><th>AST</th><th>STL</th><th>BLK</th><th>TO</th><th>PF</th><th>FG</th><th>FG%</th><th>2PT</th><th>2P%</th><th>3PT</th><th>3P%</th><th>FT</th><th>FT%</th><th>MIN</th></tr></thead>
   <tbody>${rows.map(r => `<tr><td>${esc(r.s.name)}</td><td class="l">${esc(r.tm.name)}</td>${cells(r.t)}</tr>`).join('')}
   <tr class="total"><td>Career</td><td class="l">All teams</td>${cells(total(all))}</tr></tbody></table>`;
 }
@@ -306,7 +306,7 @@ async function deleteGame(id) {
 
 // ---------- add / edit game ----------
 const SHOTS = [['fg2', '2-pointers'], ['fg3', '3-pointers'], ['ft', 'Free throws']];
-const COUNTS = [['oreb', 'Offensive rebounds'], ['dreb', 'Defensive rebounds'], ['ast', 'Assists'], ['stl', 'Steals'], ['blk', 'Blocks'], ['tov', 'Turnovers'], ['pf', 'Fouls'], ['minutes', 'Minutes played']];
+const COUNTS = [['reb', 'Rebounds'], ['ast', 'Assists'], ['stl', 'Steals'], ['blk', 'Blocks'], ['tov', 'Turnovers'], ['pf', 'Fouls'], ['minutes', 'Minutes played']];
 
 function defaultSeason(kidId) {
   const t = today();
@@ -324,6 +324,8 @@ function renderGameForm() {
     return;
   }
   const draft = !editing && local.get('draft', null);
+  // A game saved on this device before rebounds were combined: add the two numbers up.
+  if (draft && draft.reb == null && (draft.oreb != null || draft.dreb != null)) draft.reb = (+draft.oreb || 0) + (+draft.dreb || 0);
   const g = editing || draft || { kid_id: U.kid || D.kids[0].id, game_date: today(), location: 'home', game_type: 'Regular' };
   if (!editing && !g.season_id) g.season_id = defaultSeason(g.kid_id);
 
@@ -384,7 +386,7 @@ function renderGameForm() {
   const update = () => {
     const pts = 2 * num('fg2m') + 3 * num('fg3m') + num('ftm');
     $('#ptsOut').textContent = pts;
-    $('#lineOut').textContent = `· ${num('oreb') + num('dreb')} reb · ${num('ast')} ast · ${num('stl')} stl`;
+    $('#lineOut').textContent = `· ${num('reb')} reb · ${num('ast')} ast · ${num('stl')} stl`;
     for (const [k] of SHOTS) { const a = num(k + 'a'); $(`#${k}pct`).textContent = a ? `${pct(num(k + 'm'), a)}%` : ''; }
     if (!editing) local.set('draft', collect());
   };

@@ -1,4 +1,4 @@
-# Install Hoops stats as a TrueNAS app
+# Install Hoops as a TrueNAS app
 
 These steps are for **TrueNAS SCALE 25.04 (Fangtooth) and later**, where apps run on Docker. 24.10 (Electric Eel) works too, with one difference in step 2.
 

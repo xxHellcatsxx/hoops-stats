@@ -1,4 +1,4 @@
-# Hoops stats for TrueNAS SCALE: Apps > Discover > ⋮ > Install via YAML
+# Hoops for TrueNAS SCALE: Apps > Discover > ⋮ > Install via YAML
 # Change the three lines marked CHANGE, then paste the whole file.
 services:
   hoops:

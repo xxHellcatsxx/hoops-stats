@@ -1,6 +1,8 @@
 'use strict';
 const { DatabaseSync } = require('node:sqlite');
 const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
 
 const SCHEMA = [
   // v1
@@ -76,12 +78,24 @@ const SCHEMA = [
   );
   CREATE INDEX games_kid ON games(kid_id, game_date);
   `,
+  // v2: one rebounds number instead of offensive and defensive. Existing games keep their total.
+  `
+  ALTER TABLE games ADD COLUMN reb INTEGER NOT NULL DEFAULT 0;
+  UPDATE games SET reb = oreb + dreb;
+  ALTER TABLE games DROP COLUMN oreb;
+  ALTER TABLE games DROP COLUMN dreb;
+  `,
 ];
 
 function open(file) {
   const db = new DatabaseSync(file);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
   let v = db.prepare('PRAGMA user_version').get().user_version;
+  if (v > 0 && v < SCHEMA.length) {
+    // Keep a copy of the database as it was before an upgrade changes it.
+    const copy = path.join(path.dirname(file), `hoops-before-v${SCHEMA.length}.db`);
+    if (!fs.existsSync(copy)) db.exec(`VACUUM INTO '${copy.replace(/'/g, "''")}'`);
+  }
   while (v < SCHEMA.length) {
     db.exec('BEGIN');
     try {
@@ -133,15 +147,15 @@ function seedSample(db) {
     const ri = (lo, hi) => lo + Math.floor(rnd() * (hi - lo + 1));
     const opps = ['Lincoln', 'Riverside', 'St. Mary', 'Oak Hill', 'Central', 'Eastview', 'Pine Ridge', 'Northgate', 'Lakeside', 'Summit'];
     const g = db.prepare(`INSERT INTO games (kid_id,team_id,season_id,game_date,opponent,location,game_type,team_score,opp_score,started,minutes,
-      fg2m,fg2a,fg3m,fg3a,ftm,fta,oreb,dreb,ast,stl,blk,tov,pf,notes,sample)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)`);
+      fg2m,fg2a,fg3m,fg3a,ftm,fta,reb,ast,stl,blk,tov,pf,notes,sample)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)`);
     const addGames = (kid, team, season, dates, skill) => dates.forEach((d, i) => {
       const fg2a = ri(4, 9) + skill, fg2m = Math.min(fg2a, ri(1, 4) + Math.floor(skill / 2));
       const fg3a = skill > 0 ? ri(0, 4) : ri(0, 1), fg3m = Math.min(fg3a, ri(0, 2));
       const fta = ri(0, 6), ftm = Math.min(fta, ri(0, 5));
       const ts = ri(28, 52), os = ri(26, 50);
       g.run(kid, team, season, d, opps[(i + team) % opps.length], ['home', 'away', 'neutral'][i % 3], i === dates.length - 1 && skill > 1 ? 'Playoff' : 'Regular',
-        ts, os, skill > 0 ? 1 : 0, ri(10, 24), fg2m, fg2a, fg3m, fg3a, ftm, fta, ri(0, 3), ri(1, 6), ri(0, 5), ri(0, 4), ri(0, 2), ri(0, 4), ri(0, 4), '');
+        ts, os, skill > 0 ? 1 : 0, ri(10, 24), fg2m, fg2a, fg3m, fg3a, ftm, fta, ri(1, 8), ri(0, 5), ri(0, 4), ri(0, 2), ri(0, 4), ri(0, 4), '');
     });
     addGames(ava, school, s1, ['2025-12-02', '2025-12-09', '2025-12-16', '2026-01-08', '2026-01-15', '2026-01-27', '2026-02-05', '2026-02-19'], 1);
     addGames(ava, travel, s2, ['2026-04-25', '2026-04-26', '2026-05-16', '2026-06-06', '2026-06-07', '2026-07-11'], 2);
@@ -160,4 +174,4 @@ function removeSample(db) {
   } catch (e) { db.exec('ROLLBACK'); throw e; }
 }
 
-module.exports = { open, hashPassword, verifyPassword, seedSample, removeSample };
+module.exports = { SCHEMA, open, hashPassword, verifyPassword, seedSample, removeSample };

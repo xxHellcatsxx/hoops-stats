@@ -1,5 +1,5 @@
 'use strict';
-// Hoops stats: a small self-hosted app for kids' basketball box scores.
+// Hoops: a small self-hosted app for kids' basketball box scores.
 // No npm dependencies: Node's built-in http, crypto and sqlite modules only.
 const http = require('node:http');
 const fs = require('node:fs');
@@ -152,7 +152,7 @@ const exists = (table, id) => {
   return id;
 };
 
-const STAT_KEYS = ['minutes', 'fg2m', 'fg2a', 'fg3m', 'fg3a', 'ftm', 'fta', 'oreb', 'dreb', 'ast', 'stl', 'blk', 'tov', 'pf'];
+const STAT_KEYS = ['minutes', 'fg2m', 'fg2a', 'fg3m', 'fg3a', 'ftm', 'fta', 'reb', 'ast', 'stl', 'blk', 'tov', 'pf'];
 const TEAM_KINDS = ['School', 'Travel / AAU', 'Rec league', 'Camp', 'Other'];
 const GAME_TYPES = ['Regular', 'Tournament', 'Playoff', 'Scrimmage'];
 
@@ -189,6 +189,8 @@ const entities = {
         team_score: optInt(b.team_score, 0, 300), opp_score: optInt(b.opp_score, 0, 300),
         started: b.started ? 1 : 0, notes: str(b.notes, 500),
       };
+      // A page loaded before the rebounds change still sends offensive and defensive separately: add them up.
+      if (b.reb == null && (b.oreb != null || b.dreb != null)) b = { ...b, reb: (+b.oreb || 0) + (+b.dreb || 0) };
       for (const k of STAT_KEYS) o[k] = int(b[k], 0, k === 'minutes' ? 90 : 200);
       for (const [m, a, label] of [['fg2m', 'fg2a', '2-pointers'], ['fg3m', 'fg3a', '3-pointers'], ['ftm', 'fta', 'Free throws']])
         if (o[m] > o[a]) throw new HttpError(400, `${label}: makes can't be more than attempts`);
@@ -239,10 +241,10 @@ function gamesCsv() {
     JOIN kids k ON k.id = g.kid_id JOIN teams t ON t.id = g.team_id JOIN seasons s ON s.id = g.season_id
     ORDER BY k.name, g.game_date`).all();
   const cols = ['kid', 'season', 'team', 'game_date', 'opponent', 'location', 'game_type', 'team_score', 'opp_score', 'started',
-    'minutes', 'pts', 'fg2m', 'fg2a', 'fg3m', 'fg3a', 'ftm', 'fta', 'oreb', 'dreb', 'reb', 'ast', 'stl', 'blk', 'tov', 'pf', 'notes'];
+    'minutes', 'pts', 'fg2m', 'fg2a', 'fg3m', 'fg3a', 'ftm', 'fta', 'reb', 'ast', 'stl', 'blk', 'tov', 'pf', 'notes'];
   const lines = [cols.join(',')];
   for (const r of rows) {
-    r.pts = 2 * r.fg2m + 3 * r.fg3m + r.ftm; r.reb = r.oreb + r.dreb;
+    r.pts = 2 * r.fg2m + 3 * r.fg3m + r.ftm;
     lines.push(cols.map(c => csvEscape(r[c])).join(','));
   }
   return lines.join('\n') + '\n';
@@ -424,6 +426,6 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => console.log(`Hoops stats listening on :${PORT} (data in ${DATA_DIR}; public viewing ${PUBLIC_VIEW ? 'on' : 'off'})`));
+server.listen(PORT, () => console.log(`Hoops listening on :${PORT} (data in ${DATA_DIR}; public viewing ${PUBLIC_VIEW ? 'on' : 'off'})`));
 const stop = () => { server.close(); try { db.close(); } catch {} process.exit(0); };
 process.on('SIGTERM', stop); process.on('SIGINT', stop);

@@ -1,11 +1,11 @@
-# Hoops stats
+# Hoops
 
 A small self-hosted web app for tracking kids' basketball box scores across seasons and teams. Built to run in Docker on TrueNAS.
 
 - **Several kids**, each with their own stats page.
 - **Several teams at once**: a kid can play school and travel in the same season.
 - **Seasons** with start and end dates, plus a career view across all of them.
-- **Full box score per game**: 2-pointers and 3-pointers made and tried, free throws made and tried, offensive and defensive rebounds, assists, steals, blocks, turnovers, fouls, minutes, starts, score and notes. Points and percentages are worked out for you.
+- **Full box score per game**: 2-pointers and 3-pointers made and tried, free throws made and tried, rebounds, assists, steals, blocks, turnovers, fouls, minutes, starts, score and notes. Points and percentages are worked out for you.
 - **Stats pages**: per-game averages and totals, filters by season and team, a season-by-season table with a career row, a game log, where the points come from, and a game-by-game trend chart.
 - **Open stats pages**: anyone who can reach the site can look at the stats without signing in (turn this off with `PUBLIC_VIEW=false`).
 - **Logins with roles**: admin (everything, plus users and backups), editor (enters and edits games), viewer (sees stats only, useful when `PUBLIC_VIEW` is off). Visitors who aren't signed in can't add, change or download anything.
@@ -74,13 +74,13 @@ Phones can add the site to the home screen and it opens like an app.
 
 As a TrueNAS app, see [truenas/README.md](truenas/README.md#updating). If you built it yourself: `git pull && docker compose up -d --build`.
 
-The database upgrades itself on start when a new version changes it.
+The database upgrades itself on start when a new version changes it. Before an upgrade changes it, the app saves a copy next to it, for example `hoops-before-v2.db`.
 
 ## How stats are counted
 
 - FG (field goals) = 2-pointers + 3-pointers. FG% = all field goals made ÷ tried.
 - Points = 2 × 2-pointers made + 3 × 3-pointers made + free throws made.
-- Rebounds = offensive + defensive.
+- Rebounds are one number per game. Games entered before December 2026 had offensive and defensive rebounds kept apart; the upgrade added them together into that one number.
 - Per-game numbers divide by games played in the filter you've picked.
 - A win or loss shows when both scores are filled in.
 

@@ -1,4 +1,4 @@
-# Hoops stats: one small container, no npm packages.
+# Hoops: one small container, no npm packages.
 FROM node:24-alpine
 
 ENV NODE_ENV=production \

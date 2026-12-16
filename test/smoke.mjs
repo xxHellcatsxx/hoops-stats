@@ -1,12 +1,13 @@
 // End-to-end check of the API. Run: node test/smoke.mjs  (starts its own server on a temp data folder)
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 
-async function startServer(extra = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'hoops-'));
+async function startServer(extra = {}, dir = mkdtempSync(join(tmpdir(), 'hoops-'))) {
   const port = 18080 + Math.floor(Math.random() * 1000);
   const proc = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'app/server.js'], {
     env: { ...process.env, PUBLIC_VIEW: '', PORT: String(port), DATA_DIR: dir, ADMIN_USERNAME: 'admin', ADMIN_PASSWORD: 'correct-horse-1', ...extra }, stdio: ['ignore', 'pipe', 'inherit'],
@@ -59,7 +60,7 @@ try {
   await t('makes > attempts refused', async () => assert.equal((await call('/api/games', { method: 'POST', body: { kid_id: kid.id, team_id: team.id, season_id: season.id, game_date: '2026-12-10', fg2m: 3, fg2a: 2 } })).status, 400));
   let game;
   await t('add game', async () => {
-    const r = await call('/api/games', { method: 'POST', body: { kid_id: kid.id, team_id: team.id, season_id: season.id, game_date: '2026-12-10', opponent: 'Rivals', fg2m: 3, fg2a: 7, fg3m: 1, fg3a: 4, ftm: 2, fta: 2, oreb: 1, dreb: 4, ast: 2, pf: 3, started: true, team_score: 40, opp_score: 33 } });
+    const r = await call('/api/games', { method: 'POST', body: { kid_id: kid.id, team_id: team.id, season_id: season.id, game_date: '2026-12-10', opponent: 'Rivals', fg2m: 3, fg2a: 7, fg3m: 1, fg3a: 4, ftm: 2, fta: 2, reb: 5, ast: 2, pf: 3, started: true, team_score: 40, opp_score: 33 } });
     assert.equal(r.status, 201); game = r.data; assert.equal(game.started, 1);
   });
   await t('edit game', async () => {
@@ -109,6 +110,27 @@ try {
       assert.equal((await (await fetch(priv.base + '/api/config')).json()).public_view, false);
       assert.equal((await fetch(priv.base + '/api/data')).status, 401);
     } finally { priv.stop(); }
+  });
+  await t('old games keep their rebounds after the upgrade', async () => {
+    // A database from before rebounds were combined, with offensive and defensive kept apart.
+    const { SCHEMA } = createRequire(import.meta.url)('../app/db.js');
+    const dir = mkdtempSync(join(tmpdir(), 'hoops-'));
+    const old = new DatabaseSync(join(dir, 'hoops.db'));
+    old.exec(SCHEMA[0]); old.exec('PRAGMA user_version = 1');
+    old.exec(`INSERT INTO kids (id, name) VALUES (1, 'Kid'); INSERT INTO teams (id, name) VALUES (1, 'Team');
+      INSERT INTO seasons (id, name, start_date) VALUES (1, 'Season', '2026-11-01');
+      INSERT INTO games (kid_id, team_id, season_id, game_date, oreb, dreb) VALUES (1, 1, 1, '2026-12-01', 2, 3)`);
+    old.close();
+    const up = await startServer({ SEED_SAMPLE: 'false' }, dir);
+    try {
+      const d = await (await fetch(up.base + '/api/data')).json();
+      assert.equal(d.games[0].reb, 5); assert.ok(!('oreb' in d.games[0]));
+      assert.ok(existsSync(join(dir, 'hoops-before-v2.db')));
+    } finally { up.stop(); }
+  });
+  await t('older page sending offensive and defensive gets the total', async () => {
+    const r = await call('/api/games', { method: 'POST', body: { kid_id: kid.id, team_id: team.id, season_id: season.id, game_date: '2026-12-13', oreb: 1, dreb: 2 } });
+    assert.equal(r.status, 201); assert.equal(r.data.reb, 3);
   });
   console.log(`\n${ok} checks passed`);
 } catch (e) { console.error('FAIL', e); process.exitCode = 1; }
