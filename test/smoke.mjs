@@ -173,6 +173,46 @@ try {
     const js = await (await fetch(base + '/app.js')).text();
     assert.ok(js.includes('function renderGames') && js.includes('data-open-game') && js.includes("method: 'PUT'"));
   });
+  await t('personal bests: career highs and firsts', async () => {
+    const { personalBests } = createRequire(import.meta.url)('../app/public/stats.js');
+    const G = (id, date, o) => ({ id, game_date: date, fg2m: 0, fg2a: 0, fg3m: 0, fg3a: 0, ftm: 0, fta: 0, reb: 0, ast: 0, stl: 0, blk: 0, ...o });
+    const games = [
+      G(4, '2026-12-20', { fg2m: 3, fg2a: 6, fg3m: 2, fg3a: 3 }),          // 12 pts, 2 threes
+      G(1, '2026-12-01', { fg2m: 2, fg2a: 5, reb: 3 }),                     // 4 pts, first game
+      G(2, '2026-12-05', { fg2m: 5, fg2a: 9, reb: 10, ast: 1 }),            // 10 pts + 10 reb
+      G(3, '2026-12-10', { fg2m: 1, fg2a: 4, fg3m: 1, fg3a: 2, ftm: 3, fta: 4 }), // 8 pts, first three
+    ];
+    const pb = personalBests(games);
+    const labels = id => (pb.byGame.get(id) || []).map(m => m.label);
+    assert.deepEqual(labels(1), ['First points']);
+    assert.deepEqual(labels(2), ['Career high: 10 points', 'Career high: 10 rebounds', 'First 10-point game', 'First double-double']);
+    assert.deepEqual(labels(3), ['First 3-pointer']);
+    assert.deepEqual(labels(4), ['Career high: 12 points', 'Career high: 2 3-pointers']);
+    assert.equal(pb.highs.pts.value, 12); assert.equal(pb.highs.pts.game.id, 4);
+    assert.equal(pb.highs.reb.game.id, 2); assert.ok(!pb.highs.stl);
+    assert.deepEqual(pb.firsts.map(f => f.game.id), [1, 2, 2, 3]);
+  });
+  await t('season summary: record, averages, best games and bests set', async () => {
+    const { seasonSummary } = createRequire(import.meta.url)('../app/public/stats.js');
+    const G = (id, season, date, pts2, o = {}) => ({ id, season_id: season, game_date: date, fg2m: pts2, fg2a: pts2 + 2, fg3m: 0, fg3a: 0, ftm: 0, fta: 0, reb: 2, ast: 1, stl: 0, blk: 0, minutes: 20, started: 1, ...o });
+    const last = [G(1, 1, '2025-12-01', 4, { team_score: 30, opp_score: 20 }), G(2, 1, '2026-01-01', 6, { team_score: 20, opp_score: 25 })];
+    const now = [G(3, 2, '2026-12-01', 3, { team_score: 40, opp_score: 30 }), G(4, 2, '2026-12-08', 8, { team_score: 33, opp_score: 33 }), G(5, 2, '2026-12-15', 5)];
+    const sm = seasonSummary(now, [...last, ...now]);
+    assert.equal(sm.gp, 3); assert.deepEqual(sm.record, { w: 1, l: 0, t: 1 });
+    assert.equal(sm.avg.pts, 10.7); assert.equal(sm.avg.reb, 2); assert.equal(sm.totals.pts, 32);
+    assert.equal(sm.pct.fg, 72.7); assert.equal(sm.pct.fg3, null);
+    assert.deepEqual(sm.topGames.map(g => g.id), [4, 5, 3]);
+    assert.equal(sm.seasonHighs.pts.value, 16); assert.equal(sm.seasonHighs.pts.game.id, 4);
+    // Game 4's 16 points beat last season's best (12), so it's a career high set this season. The first 10-point game was last season.
+    assert.deepEqual(sm.set.map(m => [m.game.id, m.label]), [[4, 'Career high: 16 points']]);
+    assert.equal(sm.careerHighsInSeason.pts.game.id, 4); assert.ok(!sm.careerHighsInSeason.reb);
+  });
+  await t('front-end has personal bests and the season summary', async () => {
+    assert.ok((await (await fetch(base + '/')).text()).includes('<script src="stats.js">'));
+    const r = await fetch(base + '/stats.js'); assert.equal(r.status, 200);
+    const js = await (await fetch(base + '/app.js')).text();
+    assert.ok(js.includes('function renderSummary') && js.includes('function bestsCard') && js.includes('window.print()'));
+  });
   await t('older page sending offensive and defensive gets the total', async () => {
     const r = await call('/api/games', { method: 'POST', body: { kid_id: kid.id, team_id: team.id, season_id: season.id, game_date: '2026-12-13', oreb: 1, dreb: 2 } });
     assert.equal(r.status, 201); assert.equal(r.data.reb, 3);

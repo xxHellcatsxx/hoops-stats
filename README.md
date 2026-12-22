@@ -7,6 +7,8 @@ A small self-hosted web app for tracking kids' basketball box scores across seas
 - **Seasons** with start and end dates, plus a career view across all of them.
 - **Full box score per game**: 2-pointers and 3-pointers made and tried, free throws made and tried, rebounds, assists, steals, blocks, turnovers, fouls, minutes, starts, score and notes. Points and percentages are worked out for you.
 - **Stats pages**: per-game averages and totals, filters by season and team, a season-by-season table with a career row, a game log, where the points come from, and a game-by-game trend chart.
+- **Personal bests**: each kid's career highs (points, rebounds, assists, steals, blocks, 3-pointers) and firsts (first points, first 3-pointer, first 10- and 20-point games, first double-double), with a ★ in the game log on the game that set each one.
+- **Season summary**: a one-page recap per kid and season (or whole career) with averages, shooting, record, best games, season highs and personal bests set that season. Print it, save it as a PDF, or take a screenshot to send to family. Open it from the **Season summary** button on a kid's stats page.
 - **Open stats pages**: anyone who can reach the site can look at the stats without signing in (turn this off with `PUBLIC_VIEW=false`).
 - **Logins with roles**: admin (everything, plus users and backups), editor (enters and edits games), viewer (sees stats only, useful when `PUBLIC_VIEW` is off). Visitors who aren't signed in can't add, change or download anything.
 - **Fix past games**: the **Games** page lists every game entered, newest first, with filters for kid and season and a search box. Tap one to change any detail or stat and save. The game log on a stats page has an **Edit** button on each row too.
@@ -85,6 +87,7 @@ The database upgrades itself on start when a new version changes it. Before an u
 - Rebounds are one number per game. Games entered before December 2026 had offensive and defensive rebounds kept apart; the upgrade added them together into that one number.
 - Per-game numbers divide by games played in the filter you've picked.
 - A win or loss shows when both scores are filled in.
+- A career high counts when a game beats the kid's best from every earlier game, across all seasons and teams. Going from none to some (the first block, say) counts as a first, not a career high. Firsts count from the first game entered in Hoops.
 
 ## Settings
 
@@ -112,4 +115,4 @@ npm run dev     # http://localhost:8080, admin / admin-password-1, data in ./dat
 npm test        # starts a throwaway server and runs the API checks
 ```
 
-Code layout: `app/server.js` (web server and API), `app/db.js` (schema, passwords, sample data), `app/public/` (the web pages).
+Code layout: `app/server.js` (web server and API), `app/db.js` (schema, passwords, sample data), `app/public/` (the web pages; `stats.js` holds the stat math, personal bests and season summaries, and the tests check it too).

@@ -63,23 +63,12 @@ async function load() {
 
 // ---------- stat math ----------
 // FG (field goals) = 2-pointers + 3-pointers. Points = 2 x 2PM + 3 x 3PM + FTM.
-const line = g => {
-  const o = {};
-  for (const k of ['minutes', 'fg2m', 'fg2a', 'fg3m', 'fg3a', 'ftm', 'fta', 'reb', 'ast', 'stl', 'blk', 'tov', 'pf']) o[k] = +g[k] || 0;
-  o.fgm = o.fg2m + o.fg3m; o.fga = o.fg2a + o.fg3a; o.pts = 2 * o.fg2m + 3 * o.fg3m + o.ftm;
-  return o;
-};
-const total = games => {
-  const t = { gp: games.length, gs: 0 };
-  for (const g of games) { const l = line(g); for (const k in l) t[k] = (t[k] || 0) + l[k]; t.gs += g.started ? 1 : 0; }
-  return t;
-};
+// The math lives in stats.js so the tests can check it too.
+const { line, total, result, personalBests, seasonSummary, BEST_STATS } = window.HoopsStats;
+const SHORT = { pts: 'PTS', reb: 'REB', ast: 'AST', stl: 'STL', blk: 'BLK', fg3m: '3PT' };
+const STATNAME = Object.fromEntries(BEST_STATS.map(([k, n]) => [k, n[0].toUpperCase() + n.slice(1)]));
 const pct = (m, a) => (a ? (100 * m / a).toFixed(1) : '–');
 const per = (t, k) => (t.gp ? (t[k] / t.gp).toFixed(1) : '–');
-const result = g => {
-  if (g.team_score == null || g.opp_score == null) return '';
-  return g.team_score > g.opp_score ? 'W' : g.team_score < g.opp_score ? 'L' : 'T';
-};
 
 const TREND = {
   pts: ['Points', l => l.pts], reb: ['Rebounds', l => l.reb], ast: ['Assists', l => l.ast], stl: ['Steals', l => l.stl],
@@ -92,13 +81,14 @@ const TREND = {
 function renderNav() {
   $('#top').hidden = !me;
   if (!me) return;
-  const route = currentRoute() === 'game' && /^#game-\d/.test(location.hash) ? 'games' : currentRoute();
+  const r0 = currentRoute();
+  const route = r0 === 'game' && /^#game-\d/.test(location.hash) ? 'games' : r0 === 'summary' ? 'stats' : r0;
   const links = [['stats', 'Stats']];
   if (can('editor')) links.push(['game', 'Add game'], ['games', 'Games'], ['manage', 'Manage']);
   if (me.guest) links.push(['login', 'Sign in']);
   else links.push(['account', can('admin') ? 'Users' : 'Account']);
   $('#nav').innerHTML = links.map(([h, t]) => `<a href="#${h}"${route === h ? ' aria-current="page"' : ''}>${t}</a>`).join('');
-  const showKids = route === 'stats' && D.kids.length > 0;
+  const showKids = r0 === 'stats' && D.kids.length > 0;
   $('#kids').hidden = !showKids;
   $('#kids').innerHTML = D.kids.map(k => `<button role="tab" data-kid="${k.id}" aria-selected="${k.id === U.kid}"><span class="dot" style="background:${esc(k.color)}"></span>${esc(k.name)}</button>`).join('');
 }
@@ -114,6 +104,7 @@ function render() {
   const r = currentRoute();
   if (me.guest && ['login', 'account', 'game', 'games', 'manage'].includes(r)) return renderLogin();
   renderNav();
+  if (r === 'summary') return renderSummary();
   if (r === 'game' && can('editor')) return renderGameForm();
   if (r === 'games' && can('editor')) return renderGames();
   if (r === 'manage' && can('editor')) return renderManage();
@@ -175,6 +166,8 @@ function renderStats() {
   const t = total(games);
   const scope = [U.season === 'all' ? 'All seasons' : byId('seasons', U.season).name, U.team === 'all' ? 'all teams' : byId('teams', U.team).name].join(', ');
   const sample = kid.sample ? ' <span class="tag">sample</span>' : '';
+  const pb = personalBests(all);
+  const recapSeason = U.season !== 'all' ? +U.season : (seasons.filter(s => all.some(g => g.season_id === s.id))[0] || {}).id;
 
   const kpis = [
     ['Points', per(t, 'pts'), `${t.pts || 0} total`, true], ['Rebounds', per(t, 'reb'), `${t.reb || 0} total`],
@@ -190,6 +183,7 @@ function renderStats() {
   <div class="row">
     <label>Season<select id="fSeason"><option value="all">All seasons (career)</option>${seasons.map(s => `<option value="${s.id}"${+U.season === s.id ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
     <label>Team<select id="fTeam"><option value="all">All teams</option>${teams.map(x => `<option value="${x.id}"${+U.team === x.id ? ' selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>
+    ${recapSeason ? `<a href="#summary-${kid.id}-${recapSeason}"><button type="button" class="ghost">Season summary</button></a>` : ''}
     ${can('editor') ? '<a href="#game"><button type="button">Add a game</button></a>' : ''}
   </div>
   ${t.gp ? `
@@ -215,6 +209,7 @@ function renderStats() {
         </tbody></table></div>
     </section>
   </div>
+  ${bestsCard(pb)}
   <section class="card">
     <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px">
       <h2 style="margin:0">By season and team</h2>
@@ -225,7 +220,7 @@ function renderStats() {
   </section>
   <section class="card">
     <h2>Game log</h2>
-    <div class="scroll">${gameLog(games)}</div>
+    <div class="scroll">${gameLog(games, pb.byGame)}</div>
   </section>` : `<div class="empty"><h2>No games here yet</h2><p>${can('editor') ? '<a href="#game">Add a game</a> to start the stats.' : 'Games will show here once they are entered.'}</p></div>`}`;
 
   $('#fSeason').onchange = e => { U.season = e.target.value; saveUI(); renderStats(); };
@@ -260,7 +255,23 @@ function seasonTable(all) {
   <tr class="total"><td>Career</td><td class="l">All teams</td>${cells(total(all))}</tr></tbody></table>`;
 }
 
-function gameLog(games) {
+// Career highs and firsts, judged across every game the kid has.
+const vsText = g => (g.opponent ? `${g.location === 'away' ? '@' : 'vs'} ${g.opponent}` : '');
+const markTag = m => `<span class="tag pb" title="${esc(m.label)}">${m.kind === 'high' ? `★ ${SHORT[m.stat]} high` : esc(m.label.replace('First ', '1st '))}</span>`;
+function bestsCard(pb) {
+  const highs = BEST_STATS.filter(([k]) => pb.highs[k]);
+  if (!highs.length && !pb.firsts.length) return '';
+  return `<section class="card">
+    <h2>Personal bests</h2>
+    <div class="grid two">
+      <div><h3>Career highs</h3><ul class="list">${highs.map(([k]) => { const h = pb.highs[k]; return `<li><div><b>${STATNAME[k]}: ${h.value}</b><div class="m">${esc(fmtDate(h.game.game_date, true))} ${esc(vsText(h.game))}</div></div></li>`; }).join('')}</ul></div>
+      <div><h3>Firsts</h3><ul class="list">${pb.firsts.map(f => `<li><div><b>${esc(f.label)}</b><div class="m">${esc(fmtDate(f.game.game_date, true))} ${esc(vsText(f.game))}</div></div></li>`).join('') || '<li class="m">None yet</li>'}</ul></div>
+    </div>
+    <p class="sub" style="margin:10px 0 0">Across every season and team. Firsts count from the first game entered in Hoops. A ★ in the game log marks the game that set a new career high.</p>
+  </section>`;
+}
+
+function gameLog(games, marks = new Map()) {
   const rows = [...games].sort((a, b) => b.game_date.localeCompare(a.game_date) || b.id - a.id);
   const ed = can('editor');
   return `<table><thead><tr>${ed ? '<th></th>' : ''}<th>Date</th><th class="l">Team</th><th class="l">Opponent</th><th>Result</th><th>MIN</th><th>PTS</th><th>REB</th><th>AST</th><th>STL</th><th>BLK</th><th>TO</th><th>PF</th><th>2PT</th><th>3PT</th><th>FT</th><th>FG%</th>${ed ? '<th></th>' : ''}</tr></thead><tbody>
@@ -268,7 +279,7 @@ function gameLog(games) {
     const l = line(g); const r = result(g); const tm = byId('teams', g.team_id);
     const where = g.location === 'away' ? '@ ' : g.location === 'neutral' ? 'vs ' : '';
     return `<tr>${ed ? `<td><button type="button" class="small" data-open-game="${g.id}" aria-label="Edit the ${esc(fmtDate(g.game_date, true))} game">Edit</button></td>` : ''}<td>${fmtDate(g.game_date, true)}</td><td class="l">${esc(tm ? tm.name : '')}</td>
-    <td class="l">${esc(where + (g.opponent || ''))}${g.game_type !== 'Regular' ? `<span class="tag">${esc(g.game_type)}</span>` : ''}${g.notes ? `<span class="tag" title="${esc(g.notes)}">note</span>` : ''}</td>
+    <td class="l">${esc(where + (g.opponent || ''))}${g.game_type !== 'Regular' ? `<span class="tag">${esc(g.game_type)}</span>` : ''}${g.notes ? `<span class="tag" title="${esc(g.notes)}">note</span>` : ''}${(marks.get(g.id) || []).map(markTag).join('')}</td>
     <td>${r ? `<span class="${r === 'W' ? 'w' : r === 'L' ? 'lo' : ''}">${r}</span> ${g.team_score}-${g.opp_score}` : ''}</td>
     <td>${l.minutes || ''}</td><td><b>${l.pts}</b></td><td>${l.reb}</td><td>${l.ast}</td><td>${l.stl}</td><td>${l.blk}</td><td>${l.tov}</td><td>${l.pf}</td>
     <td>${l.fg2m}-${l.fg2a}</td><td>${l.fg3m}-${l.fg3a}</td><td>${l.ftm}-${l.fta}</td><td>${pct(l.fgm, l.fga)}</td>
@@ -358,6 +369,69 @@ function renderGames() {
   $('#gFind').oninput = e => { U.gFind = e.target.value; saveUI(); clearTimeout(findTimer); findTimer = setTimeout(() => { renderGames(); const f = $('#gFind'); f.focus(); f.setSelectionRange(f.value.length, f.value.length); }, 250); };
 }
 let findTimer;
+
+// ---------- season summary (one page to print or send to family) ----------
+function renderSummary() {
+  const main = $('#main');
+  const [, kidStr, seasonStr] = location.hash.replace('#', '').split('-');
+  const kid = byId('kids', kidStr);
+  if (!kid) { main.innerHTML = `<div class="empty"><h2>That kid isn't here</h2><p>Go back to the <a href="#stats">stats</a>.</p></div>`; return; }
+  const career = kidGames(kid.id);
+  const seasons = D.seasons.filter(x => career.some(g => g.season_id === x.id));
+  const season = seasonStr === 'all' ? null : byId('seasons', seasonStr) || seasons[0] || null;
+  const games = season ? career.filter(g => g.season_id === season.id) : career;
+  const sm = seasonSummary(games, career);
+  const teamIds = [...new Set(games.map(g => g.team_id))];
+  const teams = teamIds.map(id => {
+    const tm = byId('teams', id); const ro = season && D.rosters.find(r => r.kid_id === kid.id && r.team_id === id && r.season_id === season.id);
+    return `${ro && ro.jersey ? '#' + esc(ro.jersey) + ' ' : ''}${esc(tm ? tm.name : '')}`;
+  });
+  const title = season ? season.name : 'Career';
+  const dates = games.length ? [...games].sort((a, b) => a.game_date.localeCompare(b.game_date)) : [];
+  const span = dates.length ? `${fmtDate(dates[0].game_date, true)} to ${fmtDate(dates[dates.length - 1].game_date, true)}` : '';
+  const rec = sm.record; const hasRec = rec.w + rec.l + rec.t > 0;
+  const shot = (p, m, a) => `<b>${p == null ? '–' : p + '%'}</b><small>${m} of ${a}</small>`;
+  const T = sm.totals;
+  const gline = g => { const l = line(g); return `${l.pts} pts, ${l.reb} reb, ${l.ast} ast${l.stl ? `, ${l.stl} stl` : ''}${l.blk ? `, ${l.blk} blk` : ''}`; };
+
+  main.innerHTML = `
+  <div class="row noprint" style="margin-bottom:14px">
+    <label>Season<select id="smSeason">${seasons.map(x => `<option value="${x.id}"${season && season.id === x.id ? ' selected' : ''}>${esc(x.name)}</option>`).join('')}<option value="all"${season ? '' : ' selected'}>Career (every season)</option></select></label>
+    <button type="button" id="smPrint">Print or save as PDF</button>
+    <a href="#stats"><button type="button" class="ghost">Back to stats</button></a>
+  </div>
+  ${games.length ? `
+  <article class="recap card">
+    <div class="rhead" style="border-color:${esc(kid.color)}">
+      <div><h1>${esc(kid.name)}</h1><p class="sub">${esc(title)}${teams.length ? ' · ' + teams.join(' · ') : ''}</p></div>
+      <div class="rmeta"><b>${sm.gp}</b> game${sm.gp === 1 ? '' : 's'}${hasRec ? `<br>${rec.w}-${rec.l}${rec.t ? '-' + rec.t : ''} record` : ''}</div>
+    </div>
+    <div class="kpis">
+      <div class="kpi hi"><span>Points</span><b>${sm.avg.pts}</b><small>a game · ${T.pts} total</small></div>
+      <div class="kpi"><span>Rebounds</span><b>${sm.avg.reb}</b><small>a game · ${T.reb} total</small></div>
+      <div class="kpi"><span>Assists</span><b>${sm.avg.ast}</b><small>a game · ${T.ast} total</small></div>
+      <div class="kpi"><span>Steals</span><b>${sm.avg.stl}</b><small>a game · ${T.stl} total</small></div>
+      <div class="kpi"><span>Blocks</span><b>${sm.avg.blk}</b><small>a game · ${T.blk} total</small></div>
+    </div>
+    <div class="kpis shots">
+      <div class="kpi"><span>Field goals</span>${shot(sm.pct.fg, T.fgm, T.fga)}</div>
+      <div class="kpi"><span>3-pointers</span>${shot(sm.pct.fg3, T.fg3m, T.fg3a)}</div>
+      <div class="kpi"><span>Free throws</span>${shot(sm.pct.ft, T.ftm, T.fta)}</div>
+      <div class="kpi"><span>Minutes</span><b>${sm.avg.minutes}</b><small>a game · ${sm.gs} start${sm.gs === 1 ? '' : 's'}</small></div>
+    </div>
+    <div class="grid two">
+      <section><h2>Best games</h2><ul class="list">${sm.topGames.map(g => { const r = result(g); return `<li><div><b>${esc(gline(g))}</b><div class="m">${esc(fmtDate(g.game_date, true))} ${esc(vsText(g))}${r ? ` · ${r} ${g.team_score}-${g.opp_score}` : ''}</div></div></li>`; }).join('')}</ul></section>
+      <section><h2>${season ? 'Season highs' : 'Career highs'}</h2><ul class="list">${BEST_STATS.filter(([k]) => sm.seasonHighs[k]).map(([k]) => { const h = sm.seasonHighs[k]; return `<li><div><b>${STATNAME[k]}: ${h.value}</b><div class="m">${esc(fmtDate(h.game.game_date, true))} ${esc(vsText(h.game))}</div></div></li>`; }).join('')}</ul></section>
+    </div>
+    ${sm.set.length ? `<section><h2>${season ? 'Personal bests this season' : 'Personal bests'}</h2><ul class="list">${sm.set.map(m => `<li><div><b>${m.kind === 'high' ? '★ ' : ''}${esc(m.label)}</b><div class="m">${esc(fmtDate(m.game.game_date, true))} ${esc(vsText(m.game))}</div></div></li>`).join('')}</ul></section>` : ''}
+    <p class="sub rfoot">${esc(span)} · Hoops</p>
+  </article>
+  <p class="sub noprint">To send it to family, take a screenshot, or choose Print and then Save as PDF.</p>`
+  : `<div class="empty"><h2>No games ${season ? 'this season' : 'yet'}</h2><p>Pick another season above.</p></div>`}`;
+
+  $('#smSeason').onchange = e => { location.hash = `#summary-${kid.id}-${e.target.value}`; };
+  $('#smPrint').onclick = () => window.print();
+}
 
 // ---------- add / edit game ----------
 const SHOTS = [['fg2', '2-pointers'], ['fg3', '3-pointers'], ['ft', 'Free throws']];
