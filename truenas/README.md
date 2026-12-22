@@ -65,6 +65,20 @@ The logs (⋮ > **Logs** on the app) say `Created admin user` on the first start
 
 Every push to `main` publishes a new `latest` image. To pick it up, open the app and choose **Update** if TrueNAS offers it, or **Stop** then **Start**: with the pull policy set to always, a start pulls the newest image. Your data stays in the dataset.
 
+### Getting TrueNAS to show that an update is waiting
+
+TrueNAS looks for newer images on its own and shows **Update available** when the registry has a newer `latest` than the one on the NAS. On TrueNAS 25.10 and earlier that check doesn't sign in to the registry, even when you've added the registry sign-in from step 2. That sign-in is used for downloading only. So while the image is private, the check is refused and TrueNAS never shows an update.
+
+To have TrueNAS show updates, make the image public (step 2's second option): GitHub, your profile's **Packages**, **hoops-stats**, **Package settings**, **Change visibility**, **Public**. The code stays private. Anyone could download the built app, which holds no passwords or data: those live only in your dataset and the app's settings on TrueNAS.
+
+To check right away instead of waiting for TrueNAS's next look, run this in **System > Shell**, then reload the Apps screen:
+
+```sh
+midclt call app.image.op.check_update
+```
+
+If you'd rather keep the image private, nothing changes except the notice: **Stop** then **Start** still pulls the newest version.
+
 If you'd rather update on purpose, tag a release in GitHub (for example `v1.0.0`), and set the image tag to `1.0.0` instead of `latest`. Change the tag in **Edit** to move to a new release.
 
 ## Who can see the stats
