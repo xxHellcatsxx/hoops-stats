@@ -207,8 +207,9 @@ function insertRow(table, o, extra = {}) {
 }
 function updateRow(table, id, o) {
   const keys = Object.keys(o);
-  const extra = table === 'games' ? ", updated_at = datetime('now')" : '';
-  const r = db.prepare(`UPDATE ${table} SET ${keys.map(k => `${k} = ?`).join(', ')}, sample = 0${extra} WHERE id = ?`).run(...keys.map(k => o[k]), id);
+  // An edited kid, team or season becomes real. A sample game stays sample, so "Remove sample data" still clears it.
+  const extra = table === 'games' ? ", updated_at = datetime('now')" : ', sample = 0';
+  const r = db.prepare(`UPDATE ${table} SET ${keys.map(k => `${k} = ?`).join(', ')}${extra} WHERE id = ?`).run(...keys.map(k => o[k]), id);
   if (!r.changes) throw new HttpError(404, 'Not found');
   return db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id);
 }
@@ -384,7 +385,17 @@ async function api(req, res, url) {
         const o = ent.clean(await readJson(req));
         return send(res, 201, insertRow(table, o, table === 'games' ? { created_by: user.id } : {}));
       }
-      if (method === 'PUT' && idStr) return send(res, 200, updateRow(table, +idStr, ent.clean(await readJson(req))));
+      if (method === 'PUT' && idStr) {
+        let body = await readJson(req);
+        if (table === 'games') {
+          // Editing a past game: anything the page leaves out keeps its saved value, so a change to one number never wipes the rest.
+          if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'Bad JSON');
+          const old = db.prepare('SELECT * FROM games WHERE id = ?').get(+idStr);
+          if (!old) throw new HttpError(404, 'That game is no longer here');
+          body = { ...old, ...(body.reb == null && (body.oreb != null || body.dreb != null) ? { reb: undefined } : {}), ...body };
+        }
+        return send(res, 200, updateRow(table, +idStr, ent.clean(body)));
+      }
       if (method === 'DELETE' && idStr) {
         const r = db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(+idStr);
         if (!r.changes) throw new HttpError(404, 'Not found');

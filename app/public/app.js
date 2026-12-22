@@ -50,7 +50,7 @@ let me = null;
 let PUBLIC = false;
 const GUEST = { id: 0, username: '', display_name: 'Visitor', role: 'guest', guest: true };
 const D = { kids: [], teams: [], seasons: [], rosters: [], games: [] };
-const U = Object.assign({ kid: null, season: 'all', team: 'all', stat: 'pts', mode: 'avg' }, local.get('ui', {}));
+const U = Object.assign({ kid: null, season: 'all', team: 'all', stat: 'pts', mode: 'avg', gKid: 'all', gSeason: 'all', gFind: '' }, local.get('ui', {}));
 const saveUI = () => local.set('ui', U);
 const byId = (list, id) => D[list].find(x => x.id === +id);
 const RANK = { guest: 0, viewer: 1, editor: 2, admin: 3 };
@@ -92,9 +92,9 @@ const TREND = {
 function renderNav() {
   $('#top').hidden = !me;
   if (!me) return;
-  const route = currentRoute();
+  const route = currentRoute() === 'game' && /^#game-\d/.test(location.hash) ? 'games' : currentRoute();
   const links = [['stats', 'Stats']];
-  if (can('editor')) links.push(['game', 'Add game'], ['manage', 'Manage']);
+  if (can('editor')) links.push(['game', 'Add game'], ['games', 'Games'], ['manage', 'Manage']);
   if (me.guest) links.push(['login', 'Sign in']);
   else links.push(['account', can('admin') ? 'Users' : 'Account']);
   $('#nav').innerHTML = links.map(([h, t]) => `<a href="#${h}"${route === h ? ' aria-current="page"' : ''}>${t}</a>`).join('');
@@ -112,14 +112,23 @@ const currentRoute = () => (location.hash.replace('#', '').split('-')[0] || 'sta
 function render() {
   if (!me) return renderLogin();
   const r = currentRoute();
-  if (me.guest && (r === 'login' || r === 'account' || r === 'game' || r === 'manage')) return renderLogin();
+  if (me.guest && ['login', 'account', 'game', 'games', 'manage'].includes(r)) return renderLogin();
   renderNav();
   if (r === 'game' && can('editor')) return renderGameForm();
+  if (r === 'games' && can('editor')) return renderGames();
   if (r === 'manage' && can('editor')) return renderManage();
   if (r === 'account') return renderAccount();
   return renderStats();
 }
 window.addEventListener('hashchange', render);
+
+// Open a saved game to change it, and come back to the same page afterwards.
+let backTo = '#stats';
+function openGame(id) { backTo = location.hash.startsWith('#game') ? backTo : (location.hash || '#stats'); location.hash = `#game-${id}`; }
+$('#main').addEventListener('click', e => {
+  const b = e.target.closest('[data-open-game]'); if (!b) return;
+  e.preventDefault(); openGame(+b.dataset.openGame);
+});
 
 // ---------- login ----------
 function renderLogin() {
@@ -254,16 +263,16 @@ function seasonTable(all) {
 function gameLog(games) {
   const rows = [...games].sort((a, b) => b.game_date.localeCompare(a.game_date) || b.id - a.id);
   const ed = can('editor');
-  return `<table><thead><tr><th>Date</th><th class="l">Team</th><th class="l">Opponent</th><th>Result</th><th>MIN</th><th>PTS</th><th>REB</th><th>AST</th><th>STL</th><th>BLK</th><th>TO</th><th>PF</th><th>2PT</th><th>3PT</th><th>FT</th><th>FG%</th>${ed ? '<th></th>' : ''}</tr></thead><tbody>
+  return `<table><thead><tr>${ed ? '<th></th>' : ''}<th>Date</th><th class="l">Team</th><th class="l">Opponent</th><th>Result</th><th>MIN</th><th>PTS</th><th>REB</th><th>AST</th><th>STL</th><th>BLK</th><th>TO</th><th>PF</th><th>2PT</th><th>3PT</th><th>FT</th><th>FG%</th>${ed ? '<th></th>' : ''}</tr></thead><tbody>
   ${rows.map(g => {
     const l = line(g); const r = result(g); const tm = byId('teams', g.team_id);
     const where = g.location === 'away' ? '@ ' : g.location === 'neutral' ? 'vs ' : '';
-    return `<tr><td>${fmtDate(g.game_date, true)}</td><td class="l">${esc(tm ? tm.name : '')}</td>
+    return `<tr>${ed ? `<td><button type="button" class="small" data-open-game="${g.id}" aria-label="Edit the ${esc(fmtDate(g.game_date, true))} game">Edit</button></td>` : ''}<td>${fmtDate(g.game_date, true)}</td><td class="l">${esc(tm ? tm.name : '')}</td>
     <td class="l">${esc(where + (g.opponent || ''))}${g.game_type !== 'Regular' ? `<span class="tag">${esc(g.game_type)}</span>` : ''}${g.notes ? `<span class="tag" title="${esc(g.notes)}">note</span>` : ''}</td>
     <td>${r ? `<span class="${r === 'W' ? 'w' : r === 'L' ? 'lo' : ''}">${r}</span> ${g.team_score}-${g.opp_score}` : ''}</td>
     <td>${l.minutes || ''}</td><td><b>${l.pts}</b></td><td>${l.reb}</td><td>${l.ast}</td><td>${l.stl}</td><td>${l.blk}</td><td>${l.tov}</td><td>${l.pf}</td>
     <td>${l.fg2m}-${l.fg2a}</td><td>${l.fg3m}-${l.fg3a}</td><td>${l.ftm}-${l.fta}</td><td>${pct(l.fgm, l.fga)}</td>
-    ${ed ? `<td><a href="#game-${g.id}"><button type="button" class="small ghost">Edit</button></a> <button type="button" class="small ghost" data-del-game="${g.id}">Delete</button></td>` : ''}</tr>`;
+    ${ed ? `<td><button type="button" class="small ghost" data-del-game="${g.id}">Delete</button></td>` : ''}</tr>`;
   }).join('')}</tbody></table>`;
 }
 
@@ -298,11 +307,57 @@ function drawChart(games) {
   svg.innerHTML = s;
 }
 
-async function deleteGame(id) {
+async function deleteGame(id, after) {
   const g = byId('games', id); if (!g) return;
   if (!await confirmBox(`Delete the ${fmtDate(g.game_date, true)} game${g.opponent ? ' against ' + g.opponent : ''}? This can't be undone.`)) return;
-  try { await api(`/api/games/${id}`, { method: 'DELETE' }); await load(); toast('Game deleted'); render(); } catch (e) { toast(e.message); }
+  try {
+    await api(`/api/games/${id}`, { method: 'DELETE' }); await load(); toast('Game deleted');
+    if (after) location.hash = after; else render();
+  } catch (e) { toast(e.message); }
 }
+
+// ---------- games list (find a past game to fix) ----------
+const gameTitle = g => (g.opponent ? (g.location === 'away' ? '@ ' : 'vs ') + g.opponent : 'No opponent entered');
+
+function renderGames() {
+  const main = $('#main');
+  if (!D.games.length) {
+    main.innerHTML = `<div class="empty"><h2>No games yet</h2><p><a href="#game">Add a game</a> and it will show here, ready to change later.</p></div>`;
+    return;
+  }
+  if (U.gKid !== 'all' && !byId('kids', U.gKid)) U.gKid = 'all';
+  if (U.gSeason !== 'all' && !byId('seasons', U.gSeason)) U.gSeason = 'all';
+  const q = (U.gFind || '').trim().toLowerCase();
+  const list = D.games
+    .filter(g => (U.gKid === 'all' || g.kid_id === +U.gKid) && (U.gSeason === 'all' || g.season_id === +U.gSeason))
+    .filter(g => !q || [g.opponent, g.notes, byId('teams', g.team_id)?.name, byId('kids', g.kid_id)?.name].some(v => String(v || '').toLowerCase().includes(q)))
+    .sort((a, b) => b.game_date.localeCompare(a.game_date) || b.id - a.id);
+
+  main.innerHTML = `
+  <h1>Games</h1>
+  <p class="sub">Every game entered, newest first. Tap a game to fix its details or stats.</p>
+  <div class="row">
+    <label>Kid<select id="gKid"><option value="all">All kids</option>${D.kids.map(k => `<option value="${k.id}"${+U.gKid === k.id ? ' selected' : ''}>${esc(k.name)}</option>`).join('')}</select></label>
+    <label>Season<select id="gSeason"><option value="all">All seasons</option>${D.seasons.map(x => `<option value="${x.id}"${+U.gSeason === x.id ? ' selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>
+    <label>Find<input id="gFind" type="search" placeholder="Opponent, team or note" value="${esc(U.gFind || '')}"></label>
+  </div>
+  <section class="card" style="margin-top:14px">
+    <p class="sub" style="margin:0 0 4px">${list.length} game${list.length === 1 ? '' : 's'}</p>
+    <ul class="list games">${list.map(g => {
+      const l = line(g); const r = result(g); const kid = byId('kids', g.kid_id); const tm = byId('teams', g.team_id); const sn = byId('seasons', g.season_id);
+      return `<li><button type="button" class="gamerow" data-open-game="${g.id}">
+        <span><span><b>${esc(fmtDate(g.game_date, true))} · ${esc(gameTitle(g))}</b>${r ? ` <span class="${r === 'W' ? 'w' : r === 'L' ? 'lo' : ''}">${r} ${g.team_score}-${g.opp_score}</span>` : ''}${g.sample ? ' <span class="tag">sample</span>' : ''}</span>
+        <span class="m">${esc([kid?.name, tm?.name, sn?.name].filter(Boolean).join(' · '))}</span>
+        <span class="m">${l.pts} pts · ${l.reb} reb · ${l.ast} ast · ${l.stl} stl</span></span>
+        <span class="go">Edit</span></button></li>`;
+    }).join('') || '<li class="m">No games match.</li>'}</ul>
+  </section>`;
+
+  $('#gKid').onchange = e => { U.gKid = e.target.value; saveUI(); renderGames(); };
+  $('#gSeason').onchange = e => { U.gSeason = e.target.value; saveUI(); renderGames(); };
+  $('#gFind').oninput = e => { U.gFind = e.target.value; saveUI(); clearTimeout(findTimer); findTimer = setTimeout(() => { renderGames(); const f = $('#gFind'); f.focus(); f.setSelectionRange(f.value.length, f.value.length); }, 250); };
+}
+let findTimer;
 
 // ---------- add / edit game ----------
 const SHOTS = [['fg2', '2-pointers'], ['fg3', '3-pointers'], ['ft', 'Free throws']];
@@ -319,6 +374,10 @@ function renderGameForm() {
   const main = $('#main');
   const editId = +(location.hash.split('-')[1] || 0);
   const editing = editId ? byId('games', editId) : null;
+  if (editId && !editing) {
+    main.innerHTML = `<div class="empty"><h2>That game isn't here anymore</h2><p>It may have been deleted. Find the one you want on the <a href="#games">Games</a> page.</p></div>`;
+    return;
+  }
   if (!D.kids.length || !D.teams.length || !D.seasons.length) {
     main.innerHTML = `<div class="empty"><h2>Set things up first</h2><p>A game needs a kid, a team and a season. Add them on the <a href="#manage">Manage</a> page.</p></div>`;
     return;
@@ -331,7 +390,9 @@ function renderGameForm() {
 
   main.innerHTML = `
   <h1>${editing ? 'Edit game' : 'Add a game'}</h1>
-  <p class="sub">${editing ? 'Change any number and save.' : 'Type the numbers from the scorebook, or tap + and −. Unsaved work is kept on this device until you save.'}</p>
+  <p class="sub">${editing
+    ? `${esc(byId('kids', editing.kid_id)?.name || '')} · ${esc(fmtDate(editing.game_date, true))} ${esc(gameTitle(editing))}. Change any detail or number, then save.${editing.updated_at ? ` Last saved ${esc(fmtDate(editing.updated_at.slice(0, 10), true))}.` : ''}${editing.sample ? ' This is a sample game, so it still goes when you remove the sample data.' : ''}`
+    : 'Type the numbers from the scorebook, or tap + and −. Unsaved work is kept on this device until you save.'}</p>
   <form id="gameForm" autocomplete="off">
     <section class="card">
       <div class="formhead">
@@ -361,8 +422,8 @@ function renderGameForm() {
     <div class="sticky">
       <div><span class="big" id="ptsOut">0</span> points <span class="sub" id="lineOut"></span></div>
       <div class="row">
-        ${editing ? '' : '<button type="button" class="ghost" id="clearBtn">Clear</button>'}
-        <a href="#stats"><button type="button" class="ghost">Cancel</button></a>
+        ${editing ? '<button type="button" class="ghost" id="delBtn">Delete</button>' : '<button type="button" class="ghost" id="clearBtn">Clear</button>'}
+        <button type="button" class="ghost" id="cancelBtn">Cancel</button>
         <button id="saveBtn">${editing ? 'Save changes' : 'Save game'}</button>
       </div>
     </div>
@@ -410,6 +471,9 @@ function renderGameForm() {
   form.addEventListener('input', update);
   form.elements.kid_id.onchange = () => { form.elements.season_id.value = defaultSeason(+val('kid_id')) || val('season_id'); fillTeams(); update(); };
   form.elements.season_id.onchange = () => { fillTeams(val('team_id')); update(); };
+  const back = editing ? backTo : '#stats';
+  $('#cancelBtn').onclick = () => { location.hash = back; };
+  if ($('#delBtn')) $('#delBtn').onclick = () => deleteGame(editing.id, back);
   if ($('#clearBtn')) $('#clearBtn').onclick = async () => { if (await confirmBox('Clear this form and start over?', 'Clear')) { local.del('draft'); renderGameForm(); } };
   form.addEventListener('submit', async e => {
     e.preventDefault();
@@ -421,9 +485,13 @@ function renderGameForm() {
       else await api('/api/games', { method: 'POST', body });
       if (!editing) local.del('draft');
       await load();
-      U.kid = +body.kid_id; U.season = 'all'; U.team = 'all'; saveUI();
+      U.kid = +body.kid_id;
+      // After a fix, keep the stats filters unless they would now hide the game.
+      if (!editing || (U.season !== 'all' && +U.season !== +body.season_id)) U.season = 'all';
+      if (!editing || (U.team !== 'all' && +U.team !== +body.team_id)) U.team = 'all';
+      saveUI();
       toast(editing ? 'Game updated' : 'Game saved');
-      location.hash = '#stats';
+      location.hash = back;
     } catch (err) { $('#formErr').textContent = err.message; $('#saveBtn').disabled = false; }
   });
   update();

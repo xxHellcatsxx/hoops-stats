@@ -67,6 +67,37 @@ try {
     const r = await call(`/api/games/${game.id}`, { method: 'PUT', body: { ...game, ftm: 1 } });
     assert.equal(r.status, 200); assert.equal(r.data.ftm, 1);
   });
+  await t('edit a past game: details and stats change and are saved', async () => {
+    const r = await call(`/api/games/${game.id}`, { method: 'PUT', body: { ...game, ftm: 1, game_date: '2026-12-09', opponent: 'Rivals', location: 'away', game_type: 'Tournament', team_score: 41, opp_score: 44, reb: 7, notes: 'Scorebook fixed' } });
+    assert.equal(r.status, 200);
+    const saved = (await call('/api/data')).data.games.find(g => g.id === game.id);
+    for (const [k, v] of Object.entries({ game_date: '2026-12-09', location: 'away', game_type: 'Tournament', team_score: 41, opp_score: 44, reb: 7, ftm: 1, fg2m: 3, notes: 'Scorebook fixed' })) assert.equal(saved[k], v, k);
+    assert.equal(saved.created_by, game.created_by);
+    game = saved;
+  });
+  await t('editing one number keeps everything else', async () => {
+    const r = await call(`/api/games/${game.id}`, { method: 'PUT', body: { ast: 4 } });
+    assert.equal(r.status, 200); assert.equal(r.data.ast, 4);
+    for (const k of ['game_date', 'opponent', 'team_score', 'fg2m', 'fg2a', 'fg3m', 'ftm', 'reb', 'started', 'notes']) assert.equal(r.data[k], game[k], k);
+    game = r.data;
+  });
+  await t('a bad edit is refused and the game is unchanged', async () => {
+    assert.equal((await call(`/api/games/${game.id}`, { method: 'PUT', body: { fg3m: 9 } })).status, 400);
+    assert.equal((await call(`/api/games/${game.id}`, { method: 'PUT', body: { game_date: 'yesterday' } })).status, 400);
+    assert.equal((await call(`/api/games/${game.id}`, { method: 'PUT', body: null })).status, 400);
+    const saved = (await call('/api/data')).data.games.find(g => g.id === game.id);
+    assert.equal(saved.fg3m, game.fg3m); assert.equal(saved.game_date, game.game_date);
+  });
+  await t('editing a game that is gone says so', async () => assert.equal((await call('/api/games/999999', { method: 'PUT', body: { ast: 1 } })).status, 404));
+  await t('visitors cannot edit games', async () => {
+    assert.equal((await call(`/api/games/${game.id}`, { method: 'PUT', who: 'guest', body: { ast: 0 } })).status, 401);
+    assert.equal((await call('/api/data')).data.games.find(g => g.id === game.id).ast, 4);
+  });
+  await t('editing a sample game keeps it removable with the sample data', async () => {
+    const sg = data.games.find(g => g.sample);
+    const r = await call(`/api/games/${sg.id}`, { method: 'PUT', body: { ...sg, notes: 'tried editing' } });
+    assert.equal(r.status, 200); assert.equal(r.data.sample, 1); assert.equal(r.data.notes, 'tried editing');
+  });
   await t('csv export has points', async () => {
     const r = await call('/api/export.csv'); assert.equal(r.status, 200);
     const row = r.data.split('\n').find(l => l.includes('Rivals')); assert.ok(row.split(',').includes('10')); // 2*3+3*1+1
@@ -81,10 +112,16 @@ try {
     assert.equal((await call('/api/games', { method: 'POST', who: 'mom', body: { kid_id: kid.id, team_id: team.id, season_id: season.id, game_date: '2026-12-12' } })).status, 201);
     assert.equal((await call('/api/users', { who: 'mom' })).status, 403);
   });
+  await t('editor can fix a game someone else entered', async () => {
+    const r = await call(`/api/games/${game.id}`, { method: 'PUT', who: 'mom', body: { stl: 2 } });
+    assert.equal(r.status, 200); assert.equal(r.data.stl, 2); assert.equal(r.data.ast, 4);
+    game = r.data;
+  });
   await t('viewer is read-only', async () => {
     await call('/api/login', { method: 'POST', body: { username: 'grandpa', password: 'longpassword2' }, who: 'gp' });
     assert.equal((await call('/api/data', { who: 'gp' })).status, 200);
     assert.equal((await call('/api/games', { method: 'POST', who: 'gp', body: {} })).status, 403);
+    assert.equal((await call(`/api/games/${game.id}`, { method: 'PUT', who: 'gp', body: { ast: 0 } })).status, 403);
   });
   await t('cross-site origin blocked', async () => {
     const r = await fetch(base + '/api/kids', { method: 'POST', headers: { 'X-Hoops': '1', 'Content-Type': 'application/json', Origin: 'https://evil.example', Cookie: jar.admin }, body: '{"name":"x"}' });
@@ -127,6 +164,14 @@ try {
       assert.equal(d.games[0].reb, 5); assert.ok(!('oreb' in d.games[0]));
       assert.ok(existsSync(join(dir, 'hoops-before-v2.db')));
     } finally { up.stop(); }
+  });
+  await t('older page editing with offensive and defensive gets the total', async () => {
+    const r = await call(`/api/games/${game.id}`, { method: 'PUT', body: { oreb: 2, dreb: 2 } });
+    assert.equal(r.status, 200); assert.equal(r.data.reb, 4); assert.equal(r.data.stl, 2);
+  });
+  await t('front-end has the games list and edit form', async () => {
+    const js = await (await fetch(base + '/app.js')).text();
+    assert.ok(js.includes('function renderGames') && js.includes('data-open-game') && js.includes("method: 'PUT'"));
   });
   await t('older page sending offensive and defensive gets the total', async () => {
     const r = await call('/api/games', { method: 'POST', body: { kid_id: kid.id, team_id: team.id, season_id: season.id, game_date: '2026-12-13', oreb: 1, dreb: 2 } });

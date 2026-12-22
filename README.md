@@ -9,6 +9,7 @@ A small self-hosted web app for tracking kids' basketball box scores across seas
 - **Stats pages**: per-game averages and totals, filters by season and team, a season-by-season table with a career row, a game log, where the points come from, and a game-by-game trend chart.
 - **Open stats pages**: anyone who can reach the site can look at the stats without signing in (turn this off with `PUBLIC_VIEW=false`).
 - **Logins with roles**: admin (everything, plus users and backups), editor (enters and edits games), viewer (sees stats only, useful when `PUBLIC_VIEW` is off). Visitors who aren't signed in can't add, change or download anything.
+- **Fix past games**: the **Games** page lists every game entered, newest first, with filters for kid and season and a search box. Tap one to change any detail or stat and save. The game log on a stats page has an **Edit** button on each row too.
 - **Works on a phone or a desktop.** Game entry has big + and − buttons and keeps an unsaved game on the device until it's saved.
 - **CSV download** of every game, and a one-click full database backup.
 
@@ -43,6 +44,7 @@ Then open `http://<truenas-ip>:8080`, sign in, and remove the `ADMIN_PASSWORD` l
    - **Seasons**: for example "2026–27 winter", Nov 1 to Mar 15. Travel and school can share a season or have their own.
    - **Who plays where**: link a kid to a team for a season, with a jersey number. Add one line per team, so a kid on two teams this winter gets two lines. The game form uses this to list only that kid's teams.
 3. **Add game**: pick the kid, season and team, type in the date and opponent, then the numbers from the scorebook. Save.
+4. **Games**: to fix a game already entered, open it here (or tap **Edit** in a kid's game log), change what's wrong and tap **Save changes**. Anything you don't touch stays as it was.
 
 Adding a new kid, team or season later is the same: add it on Manage, then link it under "Who plays where".
 

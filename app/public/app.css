@@ -58,7 +58,7 @@ th,td{padding:8px 8px;border-bottom:1px solid var(--line);text-align:right;white
 th{font-size:13px;color:var(--mut);font-weight:700}
 th:first-child,td:first-child,.l{text-align:left}
 tr.total td{font-weight:700;border-top:2px solid var(--ink)}
-td .tag{font-size:12px;background:var(--soft);border-radius:6px;padding:1px 6px;margin-left:4px;color:var(--mut)}
+td .tag,.gamerow .tag{font-size:12px;background:var(--soft);border-radius:6px;padding:1px 6px;margin-left:4px;color:var(--mut)}
 .w{color:var(--good);font-weight:700}.lo{color:var(--bad);font-weight:700}
 svg text{fill:var(--mut);font-size:12px}
 #chart{width:100%;height:240px;display:block}
@@ -85,6 +85,11 @@ svg text{fill:var(--mut);font-size:12px}
 .list{list-style:none;margin:0;padding:0}
 .list li{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--line);flex-wrap:wrap}
 .list li .m{color:var(--mut);font-size:14px}
+.list.games li{padding:0}
+.gamerow{display:flex;width:100%;align-items:center;justify-content:space-between;gap:12px;background:transparent;color:var(--ink);text-align:left;padding:12px 4px;border-radius:8px;font-weight:400}
+.gamerow:hover{background:var(--soft)}
+.gamerow>span:first-child{display:flex;flex-direction:column;gap:2px;min-width:0}
+.gamerow .go{font-weight:600;color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:6px 12px;flex:none}
 .login{max-width:380px;margin:10vh auto}
 .login .card{padding:24px}
 .login img{display:block;margin-bottom:12px}
