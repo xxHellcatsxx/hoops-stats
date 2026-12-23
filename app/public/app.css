@@ -19,7 +19,8 @@ nav a:focus-visible,button:focus-visible,select:focus-visible,input:focus-visibl
 .kids button{flex:none;background:rgba(255,255,255,.35);border:2px solid transparent;color:#1a0d04;border-radius:999px;padding:6px 14px;font-weight:600;min-height:40px}
 .kids button[aria-selected=true]{background:#fff;border-color:#1a0d04}
 .kids .dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:middle}
-main{max-width:1240px;margin:auto;padding:20px 16px 80px}
+main{max-width:1240px;margin:auto;padding:20px 16px 24px}
+.foot{max-width:1240px;margin:auto;padding:0 16px 40px;color:var(--mut);font-size:13px}
 .loading{color:var(--mut)}
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:16px}
 .grid{display:grid;gap:16px}
@@ -115,7 +116,7 @@ td .tag.pb{background:var(--or);color:#1a0d04;font-weight:600}
 .rfoot{margin:14px 0 0;font-size:13px}
 @media print{
   :root{--bg:#fff;--ink:#111;--mut:#555;--line:#ddd;--card:#fff;--soft:#f2f2f2;color-scheme:light}
-  #top,.noprint,#toast{display:none!important}
+  #top,.noprint,#toast,#foot{display:none!important}
   main{padding:0;max-width:none}
   .recap{border:0;padding:0;max-width:none}
   .card,.kpi,section,li{break-inside:avoid}

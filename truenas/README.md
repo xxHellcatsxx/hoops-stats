@@ -79,7 +79,7 @@ midclt call app.image.op.check_update
 
 If you'd rather keep the image private, nothing changes except the notice: **Stop** then **Start** still pulls the newest version.
 
-If you'd rather update on purpose, tag a release in GitHub (for example `v1.0.0`), and set the image tag to `1.0.0` instead of `latest`. Change the tag in **Edit** to move to a new release.
+Every change has its own version, shown at the bottom of each Hoops page. If you'd rather update on purpose, set the image tag to a version (for example `1.1.0`) instead of `latest`, and change it in **Edit** to move to a newer one. The versions are listed under the repo's tags and in [CHANGELOG.md](../CHANGELOG.md).
 
 ## Who can see the stats
 

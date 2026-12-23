@@ -728,7 +728,11 @@ async function renderUsers() {
 
 // ---------- start ----------
 (async () => {
-  try { PUBLIC = !!(await (await fetch('/api/config')).json()).public_view; } catch { PUBLIC = false; }
+  try {
+    const cfg = await (await fetch('/api/config')).json();
+    PUBLIC = !!cfg.public_view;
+    if (cfg.version) $('#foot').textContent = `Hoops ${cfg.version}`;
+  } catch { PUBLIC = false; }
   try {
     const r = await fetch('/api/me', { credentials: 'same-origin' });
     if (r.ok) me = await r.json();

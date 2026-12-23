@@ -2,16 +2,16 @@ name: Build and publish image
 
 # Builds the container image and publishes it to GitHub Container Registry
 # (ghcr.io/<owner>/hoops-stats) so TrueNAS can pull it without building.
-#   push to main      -> :latest and :sha-<short>
-#   tag v1.2.3        -> :1.2.3, :1.2 and :latest
+#   push to main -> :latest, :<version> and :<major>.<minor> (from app/VERSION, like 1.1.0) and :sha-<short>,
+#                   then tags the commit v<version> in git.
+# Every change needs a new version: the build stops if v<version> already points at another commit.
 on:
   push:
     branches: [main]
-    tags: ['v*']
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write   # to add the v<version> git tag
   packages: write
 
 jobs:
@@ -36,6 +36,25 @@ jobs:
       - name: Run checks
         run: node test/smoke.mjs
 
+      - name: Version
+        id: ver
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(tr -d '[:space:]' < app/VERSION)
+          if ! [[ "$v" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::app/VERSION must be a plain semver version like 1.1.0, found '$v'"; exit 1
+          fi
+          if [ "$v" != "$(node -p 'require("./package.json").version')" ]; then
+            echo "::error::app/VERSION ($v) and package.json's version must match"; exit 1
+          fi
+          tagged=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/v${v}" --jq .object.sha 2>/dev/null || true)
+          if [ -n "$tagged" ] && [ "$tagged" != "$GITHUB_SHA" ]; then
+            echo "::error::Version $v is already used by another commit. Bump app/VERSION (and package.json) for this change."; exit 1
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "tagged=$tagged" >> "$GITHUB_OUTPUT"
+
       - name: Image name
         id: name
         run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
@@ -54,10 +73,12 @@ jobs:
         with:
           images: ${{ steps.name.outputs.image }}
           tags: |
-            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+            type=semver,pattern={{version}},value=${{ steps.ver.outputs.version }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ steps.ver.outputs.version }}
             type=sha,prefix=sha-
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
+          labels: |
+            org.opencontainers.image.version=${{ steps.ver.outputs.version }}
 
       - uses: docker/build-push-action@v6
         with:
@@ -68,3 +89,9 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Tag the commit v${{ steps.ver.outputs.version }}
+        if: steps.ver.outputs.tagged == '' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/v${{ steps.ver.outputs.version }}" -f sha="$GITHUB_SHA"

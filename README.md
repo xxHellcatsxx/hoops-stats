@@ -80,6 +80,18 @@ As a TrueNAS app, see [truenas/README.md](truenas/README.md#updating). If you bu
 
 The database upgrades itself on start when a new version changes it. Before an upgrade changes it, the app saves a copy next to it, for example `hoops-before-v2.db`.
 
+## Versions
+
+Hoops uses plain [semantic versions](https://semver.org) like `1.1.0`, and **every change gets a new version**, however small:
+
+- **Patch** (`1.1.0` to `1.1.1`): a fix that changes nothing else.
+- **Minor** (`1.1.1` to `1.2.0`): something new, like a page or a stat.
+- **Major** (`1.2.0` to `2.0.0`): a change that needs you to do something, like new settings.
+
+To make a change: set the new version in `app/VERSION` and in `package.json` (they must match), add a line to [CHANGELOG.md](CHANGELOG.md), then push to `main`. The build publishes the image as `latest`, as the version (`1.1.0`) and as major.minor (`1.1`), and tags the commit `v1.1.0` in git. It stops if the version was already used by another commit, so a change can't go out without a bump.
+
+The version shows at the bottom of every page and at `/api/health`.
+
 ## How stats are counted
 
 - FG (field goals) = 2-pointers + 3-pointers. FG% = all field goals made ÷ tried.

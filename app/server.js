@@ -16,6 +16,8 @@ const SEED_SAMPLE = !/^(0|false|no)$/i.test(process.env.SEED_SAMPLE || 'true');
 // Anyone can read the stats pages without signing in, unless PUBLIC_VIEW=false.
 const PUBLIC_VIEW = !/^(0|false|no)$/i.test(process.env.PUBLIC_VIEW || 'true');
 const PUBLIC = path.join(__dirname, 'public');
+// The app's version, plain semver like 1.1.0. Bump it in app/VERSION (and package.json) for every change.
+const VERSION = (() => { try { return fs.readFileSync(path.join(__dirname, 'VERSION'), 'utf8').trim(); } catch { return 'dev'; } })();
 const COOKIE = COOKIE_SECURE ? '__Host-hoops_sid' : 'hoops_sid';
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -266,8 +268,8 @@ async function api(req, res, url) {
     }
   }
 
-  if (p === '/api/health') return send(res, 200, { ok: true });
-  if (p === '/api/config' && method === 'GET') return send(res, 200, { public_view: PUBLIC_VIEW });
+  if (p === '/api/health') return send(res, 200, { ok: true, version: VERSION });
+  if (p === '/api/config' && method === 'GET') return send(res, 200, { public_view: PUBLIC_VIEW, version: VERSION });
 
   if (p === '/api/login' && method === 'POST') {
     const ip = clientIp(req);
@@ -437,6 +439,6 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => console.log(`Hoops listening on :${PORT} (data in ${DATA_DIR}; public viewing ${PUBLIC_VIEW ? 'on' : 'off'})`));
+server.listen(PORT, () => console.log(`Hoops ${VERSION} listening on :${PORT} (data in ${DATA_DIR}; public viewing ${PUBLIC_VIEW ? 'on' : 'off'})`));
 const stop = () => { server.close(); try { db.close(); } catch {} process.exit(0); };
 process.on('SIGTERM', stop); process.on('SIGINT', stop);

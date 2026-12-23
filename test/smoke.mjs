@@ -34,6 +34,15 @@ try {
     const r = await call('/api/data', { who: 'guest' }); assert.equal(r.status, 200); assert.equal(r.data.kids.length, 2);
     assert.ok(r.data.games.every(g => !('created_by' in g)));
   });
+  await t('version is plain semver, matches package.json and is shown', async () => {
+    const { readFileSync } = await import('node:fs');
+    const v = readFileSync(new URL('../app/VERSION', import.meta.url), 'utf8').trim();
+    assert.match(v, /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/);
+    assert.equal(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version, v);
+    assert.equal((await call('/api/config')).data.version, v);
+    assert.equal((await call('/api/health')).data.version, v);
+    assert.ok((await (await fetch(base + '/')).text()).includes('id="foot"'));
+  });
   await t('visitors cannot change anything', async () => {
     assert.equal((await call('/api/me', { who: 'guest' })).status, 401);
     assert.equal((await call('/api/kids', { method: 'POST', who: 'guest', body: { name: 'x' } })).status, 401);
