@@ -48,7 +48,9 @@ jobs:
           if [ "$v" != "$(node -p 'require("./package.json").version')" ]; then
             echo "::error::app/VERSION ($v) and package.json's version must match"; exit 1
           fi
-          tagged=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/v${v}" --jq .object.sha 2>/dev/null || true)
+          # gh prints the error body on a 404, so only trust the answer when the call succeeds.
+          tagged=""
+          if out=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/v${v}" --jq .object.sha 2>/dev/null); then tagged="$out"; fi
           if [ -n "$tagged" ] && [ "$tagged" != "$GITHUB_SHA" ]; then
             echo "::error::Version $v is already used by another commit. Bump app/VERSION (and package.json) for this change."; exit 1
           fi
