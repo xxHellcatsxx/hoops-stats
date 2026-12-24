@@ -49,8 +49,8 @@ async function api(path, opts = {}) {
 let me = null;
 let PUBLIC = false;
 const GUEST = { id: 0, username: '', display_name: 'Visitor', role: 'guest', guest: true };
-const D = { kids: [], teams: [], seasons: [], rosters: [], games: [] };
-const U = Object.assign({ kid: null, season: 'all', team: 'all', stat: 'pts', mode: 'avg', gKid: 'all', gSeason: 'all', gFind: '' }, local.get('ui', {}));
+const D = { kids: [], teams: [], seasons: [], rosters: [], tournaments: [], games: [] };
+const U = Object.assign({ kid: null, season: 'all', team: 'all', tour: 'all', stat: 'pts', mode: 'avg', gKid: 'all', gSeason: 'all', gFind: '' }, local.get('ui', {}));
 const saveUI = () => local.set('ui', U);
 const byId = (list, id) => D[list].find(x => x.id === +id);
 const RANK = { guest: 0, viewer: 1, editor: 2, admin: 3 };
@@ -64,10 +64,13 @@ async function load() {
 // ---------- stat math ----------
 // FG (field goals) = 2-pointers + 3-pointers. Points = 2 x 2PM + 3 x 3PM + FTM.
 // The math lives in stats.js so the tests can check it too.
-const { line, total, result, personalBests, seasonSummary, BEST_STATS } = window.HoopsStats;
+const { line, total, result, personalBests, seasonSummary, groupSummary, byTournament, isTournamentGame, BEST_STATS } = window.HoopsStats;
 const SHORT = { pts: 'PTS', reb: 'REB', ast: 'AST', stl: 'STL', blk: 'BLK', fg3m: '3PT' };
 const STATNAME = Object.fromEntries(BEST_STATS.map(([k, n]) => [k, n[0].toUpperCase() + n.slice(1)]));
 const pct = (m, a) => (a ? (100 * m / a).toFixed(1) : '–');
+// A tournament's dates: one day, or first to last day.
+const fmtRange = x => (x ? `${fmtDate(x.start_date, true)}${x.end_date && x.end_date !== x.start_date ? ' to ' + fmtDate(x.end_date, true) : ''}` : '');
+const recText = r => (r.w + r.l + r.t ? `${r.w}-${r.l}${r.t ? '-' + r.t : ''}` : '');
 const per = (t, k) => (t.gp ? (t[k] / t.gp).toFixed(1) : '–');
 
 const TREND = {
@@ -82,7 +85,7 @@ function renderNav() {
   $('#top').hidden = !me;
   if (!me) return;
   const r0 = currentRoute();
-  const route = r0 === 'game' && /^#game-\d/.test(location.hash) ? 'games' : r0 === 'summary' ? 'stats' : r0;
+  const route = r0 === 'game' && /^#game-\d/.test(location.hash) ? 'games' : r0 === 'summary' || r0 === 'tournament' ? 'stats' : r0;
   const links = [['stats', 'Stats']];
   if (can('editor')) links.push(['game', 'Add game'], ['games', 'Games'], ['manage', 'Manage']);
   if (me.guest) links.push(['login', 'Sign in']);
@@ -94,7 +97,7 @@ function renderNav() {
 }
 $('#kids').addEventListener('click', e => {
   const b = e.target.closest('[data-kid]'); if (!b) return;
-  U.kid = +b.dataset.kid; U.season = 'all'; U.team = 'all'; saveUI(); render();
+  U.kid = +b.dataset.kid; U.season = 'all'; U.team = 'all'; U.tour = 'all'; saveUI(); render();
 });
 
 const currentRoute = () => (location.hash.replace('#', '').split('-')[0] || 'stats');
@@ -105,6 +108,7 @@ function render() {
   if (me.guest && ['login', 'account', 'game', 'games', 'manage'].includes(r)) return renderLogin();
   renderNav();
   if (r === 'summary') return renderSummary();
+  if (r === 'tournament') return renderTournament();
   if (r === 'game' && can('editor')) return renderGameForm();
   if (r === 'games' && can('editor')) return renderGames();
   if (r === 'manage' && can('editor')) return renderManage();
@@ -162,9 +166,17 @@ function renderStats() {
   const teams = D.teams.filter(t => teamIds.includes(t.id));
   if (U.season !== 'all' && !seasons.some(s => s.id === +U.season)) U.season = 'all';
   if (U.team !== 'all' && !teams.some(t => t.id === +U.team)) U.team = 'all';
-  const games = all.filter(g => (U.season === 'all' || g.season_id === +U.season) && (U.team === 'all' || g.team_id === +U.team));
+  const scoped = all.filter(g => (U.season === 'all' || g.season_id === +U.season) && (U.team === 'all' || g.team_id === +U.team));
+  // Tournament filter: every game, any tournament game, or one tournament's games.
+  const hasTour = scoped.some(isTournamentGame);
+  const tourIds = [...new Set(scoped.map(g => g.tournament_id).filter(Boolean))];
+  const tours = D.tournaments.filter(x => tourIds.includes(x.id));
+  if (!hasTour || (U.tour !== 'all' && U.tour !== 'any' && !tours.some(x => x.id === +U.tour))) U.tour = 'all';
+  const games = scoped.filter(g => U.tour === 'all' || (U.tour === 'any' ? isTournamentGame(g) : g.tournament_id === +U.tour));
   const t = total(games);
-  const scope = [U.season === 'all' ? 'All seasons' : byId('seasons', U.season).name, U.team === 'all' ? 'all teams' : byId('teams', U.team).name].join(', ');
+  const scope = [U.season === 'all' ? 'All seasons' : byId('seasons', U.season).name, U.team === 'all' ? 'all teams' : byId('teams', U.team).name,
+    U.tour === 'all' ? '' : U.tour === 'any' ? 'tournament games only' : byId('tournaments', U.tour).name].filter(Boolean).join(', ');
+  const tourRows = byTournament(scoped);
   const sample = kid.sample ? ' <span class="tag">sample</span>' : '';
   const pb = personalBests(all);
   const recapSeason = U.season !== 'all' ? +U.season : (seasons.filter(s => all.some(g => g.season_id === s.id))[0] || {}).id;
@@ -183,6 +195,7 @@ function renderStats() {
   <div class="row">
     <label>Season<select id="fSeason"><option value="all">All seasons (career)</option>${seasons.map(s => `<option value="${s.id}"${+U.season === s.id ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
     <label>Team<select id="fTeam"><option value="all">All teams</option>${teams.map(x => `<option value="${x.id}"${+U.team === x.id ? ' selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>
+    ${hasTour ? `<label>Games<select id="fTour"><option value="all">All games</option><option value="any"${U.tour === 'any' ? ' selected' : ''}>Tournament games only</option>${tours.map(x => `<option value="${x.id}"${+U.tour === x.id ? ' selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>` : ''}
     ${recapSeason ? `<a href="#summary-${kid.id}-${recapSeason}"><button type="button" class="ghost">Season summary</button></a>` : ''}
     ${can('editor') ? '<a href="#game"><button type="button">Add a game</button></a>' : ''}
   </div>
@@ -210,6 +223,7 @@ function renderStats() {
     </section>
   </div>
   ${bestsCard(pb)}
+  ${tournamentsCard(tourRows)}
   <section class="card">
     <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px">
       <h2 style="margin:0">By season and team</h2>
@@ -225,6 +239,7 @@ function renderStats() {
 
   $('#fSeason').onchange = e => { U.season = e.target.value; saveUI(); renderStats(); };
   $('#fTeam').onchange = e => { U.team = e.target.value; saveUI(); renderStats(); };
+  if ($('#fTour')) $('#fTour').onchange = e => { U.tour = e.target.value; saveUI(); renderStats(); };
   if (!t.gp) return;
   $('#trendChips').onclick = e => { const b = e.target.closest('[data-stat]'); if (!b) return; U.stat = b.dataset.stat; saveUI(); for (const x of $('#trendChips').children) x.setAttribute('aria-pressed', x === b); drawChart(games); };
   $('#modeSeg').onclick = e => { const b = e.target.closest('[data-mode]'); if (!b) return; U.mode = b.dataset.mode; saveUI(); renderStats(); };
@@ -232,6 +247,27 @@ function renderStats() {
   if (chartObserver) chartObserver.disconnect();
   chartObserver = new ResizeObserver(() => drawChart(games));
   chartObserver.observe($('#chart'));
+}
+
+// One row per tournament the kid played in (within the season and team filters), with a link to its page.
+function tournamentsCard(rows) {
+  if (!rows.length) return '';
+  return `<section class="card">
+    <h2>Tournaments</h2>
+    <div class="scroll"><table><thead><tr><th class="l">Tournament</th><th>Dates</th><th class="l">Team</th><th>GP</th><th>Record</th><th>PTS</th><th>REB</th><th>AST</th><th>STL</th><th>FG%</th></tr></thead><tbody>
+    ${rows.map(r => { const x = byId('tournaments', r.tournament_id); const tm = x && byId('teams', x.team_id); const T = r.totals;
+      return `<tr><td class="l"><a href="#tournament-${r.tournament_id}">${esc(x ? x.name : 'Tournament')}</a></td><td>${esc(fmtRange(x))}</td><td class="l">${esc(tm ? tm.name : '')}</td>
+      <td>${r.gp}</td><td>${recText(r.record) || '–'}</td><td><b>${r.avg.pts.toFixed(1)}</b></td><td>${r.avg.reb.toFixed(1)}</td><td>${r.avg.ast.toFixed(1)}</td><td>${r.avg.stl.toFixed(1)}</td><td>${pct(T.fgm, T.fga)}</td></tr>`; }).join('')}
+    </tbody></table></div>
+    <p class="sub" style="margin-top:8px">Per-game averages in each tournament. Open one to see its games.</p>
+  </section>`;
+}
+
+// The tag a game gets in a list: its tournament's name when it's grouped, otherwise its game type when that isn't Regular.
+function typeTag(g) {
+  const x = g.tournament_id && byId('tournaments', g.tournament_id);
+  if (x) return `<a class="tag" href="#tournament-${x.id}">${esc(x.name)}${g.game_type !== 'Tournament' ? ' · ' + esc(g.game_type) : ''}</a>`;
+  return g.game_type !== 'Regular' ? `<span class="tag">${esc(g.game_type)}</span>` : '';
 }
 
 function pointsSplit(t) {
@@ -279,7 +315,7 @@ function gameLog(games, marks = new Map()) {
     const l = line(g); const r = result(g); const tm = byId('teams', g.team_id);
     const where = g.location === 'away' ? '@ ' : g.location === 'neutral' ? 'vs ' : '';
     return `<tr>${ed ? `<td><button type="button" class="small" data-open-game="${g.id}" aria-label="Edit the ${esc(fmtDate(g.game_date, true))} game">Edit</button></td>` : ''}<td>${fmtDate(g.game_date, true)}</td><td class="l">${esc(tm ? tm.name : '')}</td>
-    <td class="l">${esc(where + (g.opponent || ''))}${g.game_type !== 'Regular' ? `<span class="tag">${esc(g.game_type)}</span>` : ''}${g.notes ? `<span class="tag" title="${esc(g.notes)}">note</span>` : ''}${(marks.get(g.id) || []).map(markTag).join('')}</td>
+    <td class="l">${esc(where + (g.opponent || ''))}${typeTag(g)}${g.notes ? `<span class="tag" title="${esc(g.notes)}">note</span>` : ''}${(marks.get(g.id) || []).map(markTag).join('')}</td>
     <td>${r ? `<span class="${r === 'W' ? 'w' : r === 'L' ? 'lo' : ''}">${r}</span> ${g.team_score}-${g.opp_score}` : ''}</td>
     <td>${l.minutes || ''}</td><td><b>${l.pts}</b></td><td>${l.reb}</td><td>${l.ast}</td><td>${l.stl}</td><td>${l.blk}</td><td>${l.tov}</td><td>${l.pf}</td>
     <td>${l.fg2m}-${l.fg2a}</td><td>${l.fg3m}-${l.fg3a}</td><td>${l.ftm}-${l.fta}</td><td>${pct(l.fgm, l.fga)}</td>
@@ -341,7 +377,7 @@ function renderGames() {
   const q = (U.gFind || '').trim().toLowerCase();
   const list = D.games
     .filter(g => (U.gKid === 'all' || g.kid_id === +U.gKid) && (U.gSeason === 'all' || g.season_id === +U.gSeason))
-    .filter(g => !q || [g.opponent, g.notes, byId('teams', g.team_id)?.name, byId('kids', g.kid_id)?.name].some(v => String(v || '').toLowerCase().includes(q)))
+    .filter(g => !q || [g.opponent, g.notes, byId('teams', g.team_id)?.name, byId('kids', g.kid_id)?.name, byId('tournaments', g.tournament_id)?.name].some(v => String(v || '').toLowerCase().includes(q)))
     .sort((a, b) => b.game_date.localeCompare(a.game_date) || b.id - a.id);
 
   main.innerHTML = `
@@ -350,15 +386,15 @@ function renderGames() {
   <div class="row">
     <label>Kid<select id="gKid"><option value="all">All kids</option>${D.kids.map(k => `<option value="${k.id}"${+U.gKid === k.id ? ' selected' : ''}>${esc(k.name)}</option>`).join('')}</select></label>
     <label>Season<select id="gSeason"><option value="all">All seasons</option>${D.seasons.map(x => `<option value="${x.id}"${+U.gSeason === x.id ? ' selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>
-    <label>Find<input id="gFind" type="search" placeholder="Opponent, team or note" value="${esc(U.gFind || '')}"></label>
+    <label>Find<input id="gFind" type="search" placeholder="Opponent, team, tournament or note" value="${esc(U.gFind || '')}"></label>
   </div>
   <section class="card" style="margin-top:14px">
     <p class="sub" style="margin:0 0 4px">${list.length} game${list.length === 1 ? '' : 's'}</p>
     <ul class="list games">${list.map(g => {
-      const l = line(g); const r = result(g); const kid = byId('kids', g.kid_id); const tm = byId('teams', g.team_id); const sn = byId('seasons', g.season_id);
+      const l = line(g); const r = result(g); const kid = byId('kids', g.kid_id); const tm = byId('teams', g.team_id); const sn = byId('seasons', g.season_id); const tr = byId('tournaments', g.tournament_id);
       return `<li><button type="button" class="gamerow" data-open-game="${g.id}">
         <span><span><b>${esc(fmtDate(g.game_date, true))} · ${esc(gameTitle(g))}</b>${r ? ` <span class="${r === 'W' ? 'w' : r === 'L' ? 'lo' : ''}">${r} ${g.team_score}-${g.opp_score}</span>` : ''}${g.sample ? ' <span class="tag">sample</span>' : ''}</span>
-        <span class="m">${esc([kid?.name, tm?.name, sn?.name].filter(Boolean).join(' · '))}</span>
+        <span class="m">${esc([kid?.name, tm?.name, sn?.name, tr?.name].filter(Boolean).join(' · '))}</span>
         <span class="m">${l.pts} pts · ${l.reb} reb · ${l.ast} ast · ${l.stl} stl</span></span>
         <span class="go">Edit</span></button></li>`;
     }).join('') || '<li class="m">No games match.</li>'}</ul>
@@ -423,6 +459,7 @@ function renderSummary() {
       <section><h2>Best games</h2><ul class="list">${sm.topGames.map(g => { const r = result(g); return `<li><div><b>${esc(gline(g))}</b><div class="m">${esc(fmtDate(g.game_date, true))} ${esc(vsText(g))}${r ? ` · ${r} ${g.team_score}-${g.opp_score}` : ''}</div></div></li>`; }).join('')}</ul></section>
       <section><h2>${season ? 'Season highs' : 'Career highs'}</h2><ul class="list">${BEST_STATS.filter(([k]) => sm.seasonHighs[k]).map(([k]) => { const h = sm.seasonHighs[k]; return `<li><div><b>${STATNAME[k]}: ${h.value}</b><div class="m">${esc(fmtDate(h.game.game_date, true))} ${esc(vsText(h.game))}</div></div></li>`; }).join('')}</ul></section>
     </div>
+    ${tourList(games)}
     ${sm.set.length ? `<section><h2>${season ? 'Personal bests this season' : 'Personal bests'}</h2><ul class="list">${sm.set.map(m => `<li><div><b>${m.kind === 'high' ? '★ ' : ''}${esc(m.label)}</b><div class="m">${esc(fmtDate(m.game.game_date, true))} ${esc(vsText(m.game))}</div></div></li>`).join('')}</ul></section>` : ''}
     <p class="sub rfoot">${esc(span)} · Hoops</p>
   </article>
@@ -431,6 +468,13 @@ function renderSummary() {
 
   $('#smSeason').onchange = e => { location.hash = `#summary-${kid.id}-${e.target.value}`; };
   $('#smPrint').onclick = () => window.print();
+}
+
+function tourList(games) {
+  const rows = byTournament(games);
+  if (!rows.length) return '';
+  return `<section><h2>Tournaments</h2><ul class="list">${rows.map(r => { const x = byId('tournaments', r.tournament_id); const rec = recText(r.record);
+    return `<li><div><b>${esc(x ? x.name : 'Tournament')}${rec ? ` · ${rec}` : ''}</b><div class="m">${esc(fmtRange(x))} · ${r.gp} game${r.gp === 1 ? '' : 's'} · ${r.avg.pts} pts, ${r.avg.reb} reb, ${r.avg.ast} ast a game</div></div></li>`; }).join('')}</ul></section>`;
 }
 
 // ---------- add / edit game ----------
@@ -444,6 +488,7 @@ function defaultSeason(kidId) {
   return (mine || now[0] || D.seasons[0] || {}).id;
 }
 
+let nextGame = null;
 function renderGameForm() {
   const main = $('#main');
   const editId = +(location.hash.split('-')[1] || 0);
@@ -459,7 +504,10 @@ function renderGameForm() {
   const draft = !editing && local.get('draft', null);
   // A game saved on this device before rebounds were combined: add the two numbers up.
   if (draft && draft.reb == null && (draft.oreb != null || draft.dreb != null)) draft.reb = (+draft.oreb || 0) + (+draft.dreb || 0);
-  const g = editing || draft || { kid_id: U.kid || D.kids[0].id, game_date: today(), location: 'home', game_type: 'Regular' };
+  // "Add a game" from a tournament's page starts the game in that tournament, unless unsaved work is waiting.
+  const preset = !editing && !draft && nextGame;
+  nextGame = null;
+  const g = editing || draft || preset || { kid_id: U.kid || D.kids[0].id, game_date: today(), location: 'home', game_type: 'Regular' };
   if (!editing && !g.season_id) g.season_id = defaultSeason(g.kid_id);
 
   main.innerHTML = `
@@ -477,6 +525,10 @@ function renderGameForm() {
         <label>Opponent<input name="opponent" maxlength="80" value="${esc(g.opponent || '')}" placeholder="Who they played"></label>
         <label>Where<select name="location">${['home', 'away', 'neutral'].map(v => `<option value="${v}"${g.location === v ? ' selected' : ''}>${v[0].toUpperCase() + v.slice(1)}</option>`).join('')}</select></label>
         <label>Game type<select name="game_type">${['Regular', 'Tournament', 'Playoff', 'Scrimmage'].map(v => `<option${g.game_type === v ? ' selected' : ''}>${v}</option>`).join('')}</select></label>
+        <label>Tournament<select name="tournament_id"></select></label>
+        <label data-newtour hidden>New tournament name<input name="tn_name" maxlength="80" placeholder="Like Spring Shootout" value="${esc(g.tn_name || '')}"></label>
+        <label data-newtour hidden>Tournament first day<input name="tn_start" type="date" value="${esc(g.tn_start || '')}"></label>
+        <label data-newtour hidden>Tournament last day<input name="tn_end" type="date" value="${esc(g.tn_end || '')}"></label>
         <label>Team score<input name="team_score" type="number" inputmode="numeric" min="0" max="300" value="${g.team_score ?? ''}"></label>
         <label>Opponent score<input name="opp_score" type="number" inputmode="numeric" min="0" max="300" value="${g.opp_score ?? ''}"></label>
         <label class="check"><input name="started" type="checkbox"${g.started ? ' checked' : ''}> Started the game</label>
@@ -517,6 +569,23 @@ function renderGameForm() {
   };
   fillTeams(g.team_id);
 
+  // Tournaments for the picked team and season, plus a way to start a new one right here.
+  const showNewTour = () => {
+    const on = val('tournament_id') === 'new';
+    form.querySelectorAll('[data-newtour]').forEach(el => { el.hidden = !on; });
+    form.elements.tn_name.required = on;
+    if (on && !form.elements.tn_start.value) form.elements.tn_start.value = val('game_date');
+  };
+  const fillTours = keep => {
+    const team = +val('team_id'), season = +val('season_id');
+    const list = D.tournaments.filter(x => x.team_id === team && x.season_id === season);
+    const sel = form.elements.tournament_id;
+    sel.innerHTML = `<option value="">None</option>${list.map(x => `<option value="${x.id}">${esc(x.name)} · ${esc(fmtRange(x))}</option>`).join('')}<option value="new">New tournament…</option>`;
+    sel.value = keep === 'new' ? 'new' : list.some(x => x.id === +keep) ? String(keep) : '';
+    showNewTour();
+  };
+  fillTours(g.tournament_id);
+
   const num = n => +form.elements[n].value || 0;
   const update = () => {
     const pts = 2 * num('fg2m') + 3 * num('fg3m') + num('ftm');
@@ -543,8 +612,14 @@ function renderGameForm() {
     update();
   });
   form.addEventListener('input', update);
-  form.elements.kid_id.onchange = () => { form.elements.season_id.value = defaultSeason(+val('kid_id')) || val('season_id'); fillTeams(); update(); };
-  form.elements.season_id.onchange = () => { fillTeams(val('team_id')); update(); };
+  form.elements.kid_id.onchange = () => { form.elements.season_id.value = defaultSeason(+val('kid_id')) || val('season_id'); fillTeams(); fillTours(val('tournament_id')); update(); };
+  form.elements.season_id.onchange = () => { fillTeams(val('team_id')); fillTours(val('tournament_id')); update(); };
+  form.elements.team_id.onchange = () => { fillTours(val('tournament_id')); update(); };
+  form.elements.tournament_id.onchange = () => {
+    showNewTour();
+    if (val('tournament_id') && form.elements.game_type.value === 'Regular') form.elements.game_type.value = 'Tournament';
+    update();
+  };
   const back = editing ? backTo : '#stats';
   $('#cancelBtn').onclick = () => { location.hash = back; };
   if ($('#delBtn')) $('#delBtn').onclick = () => deleteGame(editing.id, back);
@@ -553,8 +628,16 @@ function renderGameForm() {
     e.preventDefault();
     const body = collect();
     for (const [k, n] of SHOTS) if (+body[k + 'm'] > +body[k + 'a']) { $('#formErr').textContent = `${n}: made can't be more than tried.`; return; }
+    if (body.tournament_id === 'new' && !String(body.tn_name || '').trim()) { $('#formErr').textContent = 'Give the new tournament a name, or pick None.'; return; }
     $('#saveBtn').disabled = true;
     try {
+      if (body.tournament_id === 'new') {
+        // Make the tournament first. If the game then fails to save, the form keeps the new tournament picked so it isn't made twice.
+        const tr = await api('/api/tournaments', { method: 'POST', body: { name: body.tn_name, team_id: body.team_id, season_id: body.season_id, start_date: body.tn_start || body.game_date, end_date: body.tn_end } });
+        D.tournaments.unshift(tr); fillTours(tr.id); body.tournament_id = tr.id;
+        if (!editing) local.set('draft', collect());
+      }
+      delete body.tn_name; delete body.tn_start; delete body.tn_end;
       if (editing) await api(`/api/games/${editing.id}`, { method: 'PUT', body });
       else await api('/api/games', { method: 'POST', body });
       if (!editing) local.del('draft');
@@ -585,6 +668,10 @@ const ENT = {
     label: s => esc(s.name), meta: s => `${fmtDate(s.start_date, true)}${s.end_date ? ' to ' + fmtDate(s.end_date, true) : ''}` },
   rosters: { title: 'Who plays where', one: 'team spot', fields: [['kid_id', 'Kid', 'ref:kids', true], ['team_id', 'Team', 'ref:teams', true], ['season_id', 'Season', 'ref:seasons', true], ['jersey', 'Jersey #', 'text']],
     label: r => `${esc(byId('kids', r.kid_id)?.name)} on ${esc(byId('teams', r.team_id)?.name)}`, meta: r => `${esc(byId('seasons', r.season_id)?.name)}${r.jersey ? ' · #' + esc(r.jersey) : ''}` },
+  tournaments: { title: 'Tournaments', one: 'tournament',
+    fields: [['name', 'Tournament name', 'text', true], ['team_id', 'Team', 'ref:teams', true], ['season_id', 'Season', 'ref:seasons', true], ['start_date', 'First day', 'date', true], ['end_date', 'Last day', 'date'], ['location', 'Where', 'text']],
+    label: x => `<a href="#tournament-${x.id}">${esc(x.name)}</a>`,
+    meta: x => { const n = D.games.filter(g => g.tournament_id === x.id).length; return esc([byId('teams', x.team_id)?.name, byId('seasons', x.season_id)?.name, fmtRange(x), x.location, `${n} game${n === 1 ? '' : 's'}`].filter(Boolean).join(' · ')); } },
 };
 
 function field([name, label, type, req], v) {
@@ -599,13 +686,14 @@ function field([name, label, type, req], v) {
 function renderManage() {
   const hasSample = ['kids', 'teams', 'seasons', 'games'].some(k => D[k].some(x => x.sample));
   const html = Object.entries(ENT).map(([key, e]) => {
-    const disabled = key === 'rosters' && (!D.kids.length || !D.teams.length || !D.seasons.length);
+    const disabled = (key === 'rosters' && !D.kids.length) || ((key === 'rosters' || key === 'tournaments') && (!D.teams.length || !D.seasons.length));
     return `<section class="card" id="sec-${key}">
       <h2>${e.title}</h2>
+      ${key === 'tournaments' ? '<p class="sub">A tournament groups games for one team in one season, on whatever dates it runs. Pick it on the game form, or open a tournament to add games you already entered.</p>' : ''}
       ${key === 'rosters' ? '<p class="sub">Link a kid to a team for a season. A kid can be on more than one team in the same season, like school and travel. The game form uses this to list the right teams.</p>' : ''}
       <ul class="list">${D[key].map(x => `<li><div><b>${e.label(x)}</b>${x.sample ? '<span class="tag">sample</span>' : ''}<div class="m">${e.meta(x)}</div></div>
         <div class="row"><button type="button" class="small ghost" data-edit="${key}:${x.id}">Edit</button><button type="button" class="small ghost" data-del="${key}:${x.id}">Delete</button></div></li>`).join('') || `<li class="m">None yet</li>`}</ul>
-      ${disabled ? '<p class="sub">Add a kid, a team and a season first.</p>' : `<form data-form="${key}" class="row" style="margin-top:12px">${e.fields.map(f => field(f)).join('')}<button>Add ${e.one}</button></form>`}
+      ${disabled ? `<p class="sub">Add ${key === 'rosters' ? 'a kid, ' : ''}a team and a season first.</p>` : `<form data-form="${key}" class="row" style="margin-top:12px">${e.fields.map(f => field(f)).join('')}<button>Add ${e.one}</button></form>`}
     </section>`;
   }).join('');
 
@@ -639,9 +727,16 @@ function renderManage() {
   });
   main.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
     const [key, id] = b.dataset.del.split(':');
-    const n = key === 'rosters' ? 0 : D.games.filter(g => g[{ kids: 'kid_id', teams: 'team_id', seasons: 'season_id' }[key]] === +id).length;
-    if (n) { toast(`That ${ENT[key].one} has ${n} game${n === 1 ? '' : 's'}. Delete or move those games first.`); return; }
-    if (!await confirmBox(`Delete this ${ENT[key].one}?`)) return;
+    if (key === 'tournaments') {
+      if (!await confirmTourDelete(+id)) return;
+    } else {
+      const col = { kids: 'kid_id', teams: 'team_id', seasons: 'season_id' }[key];
+      const n = col ? D.games.filter(g => g[col] === +id).length : 0;
+      if (n) { toast(`That ${ENT[key].one} has ${n} game${n === 1 ? '' : 's'}. Delete or move those games first.`); return; }
+      const nt = key === 'teams' || key === 'seasons' ? D.tournaments.filter(x => x[col] === +id).length : 0;
+      if (nt) { toast(`That ${ENT[key].one} has ${nt} tournament${nt === 1 ? '' : 's'}. Delete or move those first.`); return; }
+      if (!await confirmBox(`Delete this ${ENT[key].one}?`)) return;
+    }
     try { await api(`/api/${key}/${id}`, { method: 'DELETE' }); await load(); toast('Deleted'); renderManage(); } catch (err) { toast(err.message); }
   });
   if ($('#rmSample')) $('#rmSample').onclick = async () => {
@@ -650,6 +745,100 @@ function renderManage() {
   };
   if ($('#addSample')) $('#addSample').onclick = async () => {
     try { await api('/api/sample', { method: 'POST' }); await load(); toast('Sample data loaded'); renderManage(); } catch (err) { toast(err.message); }
+  };
+}
+
+// ---------- one tournament ----------
+function confirmTourDelete(id) {
+  const n = D.games.filter(g => g.tournament_id === id).length;
+  return confirmBox(`Delete this tournament?${n ? ` Its ${n} game${n === 1 ? '' : 's'} stay, with all their stats, just not grouped under a tournament.` : ''}`);
+}
+
+function renderTournament() {
+  const main = $('#main');
+  const tr = byId('tournaments', location.hash.split('-')[1]);
+  if (!tr) { main.innerHTML = `<div class="empty"><h2>That tournament isn't here</h2><p>It may have been deleted. Go back to the <a href="#stats">stats</a>.</p></div>`; return; }
+  const tm = byId('teams', tr.team_id), sn = byId('seasons', tr.season_id);
+  const games = D.games.filter(g => g.tournament_id === tr.id);
+  const kidIds = [...new Set(games.map(g => g.kid_id))];
+  // The team's record counts each game once, even when two kids played in it.
+  const once = new Map();
+  for (const g of games) { const k = [g.game_date, g.opponent, g.team_score, g.opp_score].join('|'); if (!once.has(k)) once.set(k, g); }
+  const rec = recText(groupSummary([...once.values()]).record);
+  const ed = can('editor');
+  const inDates = g => g.game_date >= tr.start_date && g.game_date <= (tr.end_date || tr.start_date);
+  const loose = ed ? D.games.filter(g => !g.tournament_id && g.team_id === tr.team_id && g.season_id === tr.season_id)
+    .sort((a, b) => (inDates(b) - inDates(a)) || a.game_date.localeCompare(b.game_date) || a.id - b.id) : [];
+  const shot = (p, m, a) => `<b>${p == null ? '–' : p + '%'}</b><small>${m} of ${a}</small>`;
+
+  const kidSection = kidId => {
+    const kid = byId('kids', kidId); const gs = games.filter(g => g.kid_id === kidId); const s = groupSummary(gs); const T = s.totals;
+    return `<section class="card">
+      <h2><span class="dot" style="background:${esc(kid ? kid.color : '')}"></span> ${esc(kid ? kid.name : '')}</h2>
+      <p class="sub">${s.gp} game${s.gp === 1 ? '' : 's'}${recText(s.record) ? ` · ${recText(s.record)}` : ''} · per-game averages, ${s.avg.minutes} minutes a game</p>
+      <div class="kpis">
+        <div class="kpi hi"><span>Points</span><b>${s.avg.pts}</b><small>${T.pts} total</small></div>
+        <div class="kpi"><span>Rebounds</span><b>${s.avg.reb}</b><small>${T.reb} total</small></div>
+        <div class="kpi"><span>Assists</span><b>${s.avg.ast}</b><small>${T.ast} total</small></div>
+        <div class="kpi"><span>Steals</span><b>${s.avg.stl}</b><small>${T.stl} total</small></div>
+        <div class="kpi"><span>Blocks</span><b>${s.avg.blk}</b><small>${T.blk} total</small></div>
+        <div class="kpi"><span>FG%</span>${shot(s.pct.fg, T.fgm, T.fga)}</div>
+        <div class="kpi"><span>3PT%</span>${shot(s.pct.fg3, T.fg3m, T.fg3a)}</div>
+        <div class="kpi"><span>FT%</span>${shot(s.pct.ft, T.ftm, T.fta)}</div>
+      </div>
+      <div class="scroll">${gameLog(gs, personalBests(kidGames(kidId)).byGame)}</div>
+    </section>`;
+  };
+
+  main.innerHTML = `
+  <h1>${esc(tr.name)}${tr.sample ? ' <span class="tag">sample</span>' : ''}</h1>
+  <p class="sub">${esc([tm ? tm.name : '', sn ? sn.name : '', fmtRange(tr), tr.location].filter(Boolean).join(' · '))}</p>
+  <p class="sub">${games.length ? `${once.size} game${once.size === 1 ? '' : 's'}${rec ? ` · ${rec} record` : ''}` : 'No games in this tournament yet.'}</p>
+  <div class="row" style="margin-bottom:14px">
+    <a href="#stats"><button type="button" class="ghost">Back to stats</button></a>
+    ${ed ? '<button type="button" id="tNewGame">Add a game to this tournament</button>' : ''}
+  </div>
+  ${kidIds.map(kidSection).join('')}
+  ${ed && loose.length ? `<section class="card">
+    <h2>Add games you already entered</h2>
+    <p class="sub">${esc(tm ? tm.name : '')} games from ${esc(sn ? sn.name : '')} that aren't in a tournament. Games during the tournament's dates are ticked.</p>
+    <form id="tAdd"><ul class="list">${loose.map(g => `<li><label class="check"><input type="checkbox" name="g" value="${g.id}"${inDates(g) ? ' checked' : ''}> ${esc(fmtDate(g.game_date, true))} · ${esc(gameTitle(g))} · ${esc(byId('kids', g.kid_id)?.name || '')}${g.game_type !== 'Regular' ? ` · ${esc(g.game_type)}` : ''}</label></li>`).join('')}</ul>
+    <button style="margin-top:10px">Add ticked games</button></form>
+  </section>` : ''}
+  ${ed ? `<section class="card">
+    <h2>Tournament details</h2>
+    <form id="tEdit" class="row">${ENT.tournaments.fields.map(f => field(f, tr[f[0]])).join('')}<button>Save</button><button type="button" class="ghost" id="tDel">Delete tournament</button></form>
+    <p class="sub" style="margin-top:8px">To take a game out of the tournament, open it with Edit and set Tournament to None.</p>
+  </section>` : ''}`;
+
+  main.querySelectorAll('[data-del-game]').forEach(b => b.onclick = () => deleteGame(+b.dataset.delGame));
+  if (!ed) return;
+  $('#tNewGame').onclick = () => {
+    const t = today();
+    nextGame = { kid_id: kidIds[0] || U.kid || D.kids[0]?.id, season_id: tr.season_id, team_id: tr.team_id, tournament_id: tr.id, game_type: 'Tournament', location: 'neutral',
+      game_date: t >= tr.start_date && t <= (tr.end_date || tr.start_date) ? t : tr.start_date };
+    location.hash = '#game';
+  };
+  if ($('#tAdd')) $('#tAdd').addEventListener('submit', async e => {
+    e.preventDefault();
+    const ids = [...new FormData(e.target).getAll('g')].map(Number);
+    if (!ids.length) { toast('Tick the games to add first'); return; }
+    let done = 0;
+    try { for (const id of ids) { await api(`/api/games/${id}`, { method: 'PUT', body: { tournament_id: tr.id } }); done++; } }
+    catch (err) { toast(err.message); }
+    await load();
+    if (done) toast(`Added ${done} game${done === 1 ? '' : 's'}`);
+    renderTournament();
+  });
+  $('#tEdit').addEventListener('submit', async e => {
+    e.preventDefault();
+    try { await api(`/api/tournaments/${tr.id}`, { method: 'PUT', body: Object.fromEntries(new FormData(e.target)) }); await load(); toast('Saved'); renderTournament(); }
+    catch (err) { toast(err.message); }
+  });
+  $('#tDel').onclick = async () => {
+    if (!await confirmTourDelete(tr.id)) return;
+    try { await api(`/api/tournaments/${tr.id}`, { method: 'DELETE' }); await load(); toast('Tournament deleted'); location.hash = '#stats'; }
+    catch (err) { toast(err.message); }
   };
 }
 

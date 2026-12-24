@@ -47,6 +47,7 @@ Then open `http://<truenas-ip>:8080`, sign in, and remove the `ADMIN_PASSWORD` l
    - **Who plays where**: link a kid to a team for a season, with a jersey number. Add one line per team, so a kid on two teams this winter gets two lines. The game form uses this to list only that kid's teams.
 3. **Add game**: pick the kid, season and team, type in the date and opponent, then the numbers from the scorebook. Save.
 4. **Games**: to fix a game already entered, open it here (or tap **Edit** in a kid's game log), change what's wrong and tap **Save changes**. Anything you don't touch stays as it was.
+5. **Tournaments**: on the game form, pick the tournament under **Tournament**, or choose **New tournament…** and give it a name and its first and last day. Open a tournament from the kid's stats page to see its games, record and averages, or to add games you already entered.
 
 Adding a new kid, team or season later is the same: add it on Manage, then link it under "Who plays where".
 
@@ -78,7 +79,7 @@ Phones can add the site to the home screen and it opens like an app.
 
 As a TrueNAS app, see [truenas/README.md](truenas/README.md#updating). If you built it yourself: `git pull && docker compose up -d --build`.
 
-The database upgrades itself on start when a new version changes it. Before an upgrade changes it, the app saves a copy next to it, for example `hoops-before-v2.db`.
+The database upgrades itself on start when a new version changes it. Before an upgrade changes it, the app saves a copy next to it, for example `hoops-before-v3.db`.
 
 ## Versions
 
@@ -98,6 +99,7 @@ The version shows at the bottom of every page and at `/api/health`.
 - Points = 2 × 2-pointers made + 3 × 3-pointers made + free throws made.
 - Rebounds are one number per game. Games entered before December 2026 had offensive and defensive rebounds kept apart; the upgrade added them together into that one number.
 - Per-game numbers divide by games played in the filter you've picked.
+- A tournament is a named group of games for one team in one season, with whatever dates it runs. Its record and averages come from the games grouped under it. "Tournament games only" also includes games marked Tournament that aren't grouped yet. Deleting a tournament keeps its games.
 - A win or loss shows when both scores are filled in.
 - A career high counts when a game beats the kid's best from every earlier game, across all seasons and teams. Going from none to some (the first block, say) counts as a first, not a career high. Firsts count from the first game entered in Hoops.
 

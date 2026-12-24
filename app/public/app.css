@@ -122,3 +122,6 @@ td .tag.pb{background:var(--or);color:#1a0d04;font-weight:600}
   .card,.kpi,section,li{break-inside:avoid}
   .kpi.hi{-webkit-print-color-adjust:exact;print-color-adjust:exact}
 }
+[hidden]{display:none!important}
+h2 .dot{display:inline-block;width:12px;height:12px;border-radius:50%;vertical-align:middle}
+td a.tag{text-decoration:none}

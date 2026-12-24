@@ -85,6 +85,22 @@ const SCHEMA = [
   ALTER TABLE games DROP COLUMN oreb;
   ALTER TABLE games DROP COLUMN dreb;
   `,
+  // v3: tournaments. A tournament is a named group of games for one team in one season, with whatever dates it has.
+  // Existing games keep everything they had and simply belong to no tournament until someone groups them.
+  `
+  CREATE TABLE tournaments (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE RESTRICT,
+    season_id INTEGER NOT NULL REFERENCES seasons(id) ON DELETE RESTRICT,
+    start_date TEXT NOT NULL,
+    end_date TEXT,
+    location TEXT NOT NULL DEFAULT '',
+    sample INTEGER NOT NULL DEFAULT 0
+  );
+  ALTER TABLE games ADD COLUMN tournament_id INTEGER REFERENCES tournaments(id) ON DELETE SET NULL;
+  CREATE INDEX games_tournament ON games(tournament_id);
+  `,
 ];
 
 function open(file) {
@@ -162,6 +178,13 @@ function seedSample(db) {
     addGames(ava, school, s3, ['2026-12-01', '2026-12-04', '2026-12-08', '2026-12-11'], 2);
     addGames(ava, travel, s3, ['2026-11-15', '2026-12-06'], 2);
     addGames(leo, rec, s3, ['2026-11-21', '2026-12-05', '2026-12-12'], 0);
+    // Two sample tournaments for the travel team, with their games grouped under them.
+    const tour = (name, s, e, where, dates) => {
+      const id = ins(`INSERT INTO tournaments (name,team_id,season_id,start_date,end_date,location,sample) VALUES (?,?,?,?,?,?,1)`, name, travel, s2, s, e, where);
+      for (const d of dates) db.prepare(`UPDATE games SET tournament_id = ?, game_type = 'Tournament' WHERE kid_id = ? AND team_id = ? AND game_date = ?`).run(id, ava, travel, d);
+    };
+    tour('Spring Shootout', '2026-04-25', '2026-04-26', 'Hoop City Fieldhouse', ['2026-04-25', '2026-04-26']);
+    tour('Summer Classic', '2026-06-05', '2026-06-07', 'Riverside Sports Complex', ['2026-06-06', '2026-06-07']);
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
 }
@@ -169,7 +192,7 @@ function seedSample(db) {
 function removeSample(db) {
   db.exec('BEGIN');
   try {
-    for (const t of ['games', 'rosters', 'seasons', 'teams', 'kids']) db.exec(`DELETE FROM ${t} WHERE sample = 1`);
+    for (const t of ['games', 'tournaments', 'rosters', 'seasons', 'teams', 'kids']) db.exec(`DELETE FROM ${t} WHERE sample = 1`);
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
 }

@@ -94,5 +94,36 @@
     };
   }
 
-  return { line, total, result, BEST_STATS, MILESTONES, personalBests, seasonSummary };
+  // A tournament's games (or any group): record, totals and per-game averages.
+  function groupSummary(games) {
+    const t = total(games);
+    const rec = { w: 0, l: 0, t: 0 };
+    for (const g of games) { const r = result(g); if (r === 'W') rec.w++; else if (r === 'L') rec.l++; else if (r === 'T') rec.t++; }
+    const per = k => (t.gp ? Math.round(10 * t[k] / t.gp) / 10 : 0);
+    const pct = (m, a) => (a ? Math.round(1000 * m / a) / 10 : null);
+    const dates = games.map(g => g.game_date).sort();
+    return {
+      gp: t.gp, gs: t.gs, record: rec, totals: t, first: dates[0] || null, last: dates[dates.length - 1] || null,
+      avg: { pts: per('pts'), reb: per('reb'), ast: per('ast'), stl: per('stl'), blk: per('blk'), tov: per('tov'), minutes: per('minutes') },
+      pct: { fg: pct(t.fgm, t.fga), fg3: pct(t.fg3m, t.fg3a), ft: pct(t.ftm, t.fta) },
+    };
+  }
+
+  // Games grouped by tournament: one summary per tournament, newest first. Games in no tournament are left out.
+  function byTournament(games) {
+    const groups = new Map();
+    for (const g of games) {
+      if (!g.tournament_id) continue;
+      if (!groups.has(g.tournament_id)) groups.set(g.tournament_id, []);
+      groups.get(g.tournament_id).push(g);
+    }
+    return [...groups.entries()]
+      .map(([id, gs]) => ({ tournament_id: id, games: [...gs].sort(byDate), ...groupSummary(gs) }))
+      .sort((a, b) => b.first.localeCompare(a.first) || b.tournament_id - a.tournament_id);
+  }
+
+  // A tournament game is one grouped under a tournament, or one marked Tournament that isn't grouped yet.
+  const isTournamentGame = g => !!g.tournament_id || g.game_type === 'Tournament';
+
+  return { line, total, result, BEST_STATS, MILESTONES, personalBests, seasonSummary, groupSummary, byTournament, isTournamentGame };
 });

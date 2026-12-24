@@ -171,7 +171,7 @@ try {
     try {
       const d = await (await fetch(up.base + '/api/data')).json();
       assert.equal(d.games[0].reb, 5); assert.ok(!('oreb' in d.games[0]));
-      assert.ok(existsSync(join(dir, 'hoops-before-v2.db')));
+      assert.ok(existsSync(join(dir, `hoops-before-v${SCHEMA.length}.db`)));
     } finally { up.stop(); }
   });
   await t('older page editing with offensive and defensive gets the total', async () => {
@@ -221,6 +221,90 @@ try {
     const r = await fetch(base + '/stats.js'); assert.equal(r.status, 200);
     const js = await (await fetch(base + '/app.js')).text();
     assert.ok(js.includes('function renderSummary') && js.includes('function bestsCard') && js.includes('window.print()'));
+  });
+  await t('tournaments: sample ones load with their games grouped, and go with the sample data', async () => {
+    assert.deepEqual((await call('/api/data')).data.tournaments, []);
+    assert.equal((await call('/api/sample', { method: 'POST' })).status, 200);
+    const d = (await call('/api/data', { who: 'guest' })).data;
+    assert.equal(d.tournaments.length, 2);
+    const ss = d.tournaments.find(x => x.name === 'Spring Shootout');
+    const gs = d.games.filter(g => g.tournament_id === ss.id);
+    assert.equal(gs.length, 2); assert.ok(gs.every(g => g.game_type === 'Tournament' && g.team_id === ss.team_id && g.season_id === ss.season_id));
+    assert.equal((await call('/api/sample', { method: 'DELETE' })).status, 200);
+    const after = (await call('/api/data')).data;
+    assert.deepEqual(after.tournaments, []); assert.deepEqual(after.kids.map(k => k.name), ['Real Kid']);
+  });
+  let tour;
+  await t('tournaments: add one, put a game in it, record and averages add up', async () => {
+    const bad = await call('/api/tournaments', { method: 'POST', body: { name: 'X', team_id: team.id, season_id: season.id, start_date: '2026-12-20', end_date: '2026-12-19' } });
+    assert.equal(bad.status, 400);
+    assert.equal((await call('/api/tournaments', { method: 'POST', body: { team_id: team.id, season_id: season.id, start_date: '2026-12-20' } })).status, 400);
+    const r = await call('/api/tournaments', { method: 'POST', body: { name: 'Holiday Classic', team_id: team.id, season_id: season.id, start_date: '2026-12-20', end_date: '2026-12-23', location: 'Rec Center' } });
+    assert.equal(r.status, 201); tour = r.data;
+    // A Tuesday game counts as much as a weekend one: dates are whatever the tournament has.
+    const g1 = await call('/api/games', { method: 'POST', body: { kid_id: kid.id, team_id: team.id, season_id: season.id, tournament_id: tour.id, game_date: '2026-12-22', fg2m: 4, fg2a: 8, reb: 6, team_score: 50, opp_score: 40 } });
+    assert.equal(g1.status, 201); assert.equal(g1.data.tournament_id, tour.id); assert.equal(g1.data.game_type, 'Tournament');
+    const g2 = await call('/api/games', { method: 'POST', body: { kid_id: kid.id, team_id: team.id, season_id: season.id, tournament_id: tour.id, game_type: 'Playoff', game_date: '2026-12-23', fg2m: 1, fg2a: 5, ftm: 2, fta: 2, reb: 2, team_score: 30, opp_score: 35 } });
+    assert.equal(g2.data.game_type, 'Playoff');
+    const { byTournament } = createRequire(import.meta.url)('../app/public/stats.js');
+    const d = (await call('/api/data')).data;
+    const row = byTournament(d.games.filter(g => g.kid_id === kid.id)).find(x => x.tournament_id === tour.id);
+    assert.equal(row.gp, 2); assert.deepEqual(row.record, { w: 1, l: 1, t: 0 });
+    assert.equal(row.avg.pts, 6); assert.equal(row.avg.reb, 4); assert.equal(row.first, '2026-12-22'); assert.equal(row.last, '2026-12-23');
+  });
+  await t('tournaments: a game for another team or season is refused', async () => {
+    const other = (await call('/api/teams', { method: 'POST', body: { name: 'AAU', kind: 'Travel / AAU' } })).data;
+    const r = await call('/api/games', { method: 'POST', body: { kid_id: kid.id, team_id: other.id, season_id: season.id, tournament_id: tour.id, game_date: '2026-12-22' } });
+    assert.equal(r.status, 400);
+    assert.equal((await call('/api/games', { method: 'POST', body: { kid_id: kid.id, team_id: team.id, season_id: season.id, tournament_id: 999999, game_date: '2026-12-22' } })).status, 400);
+    // Moving the tournament to another team would strand its games.
+    const mv = await call(`/api/tournaments/${tour.id}`, { method: 'PUT', body: { ...tour, team_id: other.id } });
+    assert.equal(mv.status, 409);
+    assert.equal((await call(`/api/teams/${other.id}`, { method: 'DELETE' })).status, 200);
+  });
+  await t('tournaments: an existing game can be added, and editing other fields keeps it in', async () => {
+    let r = await call(`/api/games/${game.id}`, { method: 'PUT', body: { tournament_id: tour.id } });
+    assert.equal(r.status, 200); assert.equal(r.data.tournament_id, tour.id); assert.equal(r.data.ast, game.ast);
+    r = await call(`/api/games/${game.id}`, { method: 'PUT', body: { ast: game.ast + 1 } });
+    assert.equal(r.data.tournament_id, tour.id); assert.equal(r.data.ast, game.ast + 1);
+    r = await call(`/api/games/${game.id}`, { method: 'PUT', body: { ast: game.ast, tournament_id: '' } });
+    assert.equal(r.data.tournament_id, null);
+    game = r.data;
+    const csv = (await call('/api/export.csv')).data;
+    assert.ok(csv.split('\n')[0].includes('tournament')); assert.ok(csv.includes('Holiday Classic'));
+  });
+  await t('tournaments: deleting one keeps its games and their stats', async () => {
+    const before = (await call('/api/data')).data.games.filter(g => g.tournament_id === tour.id);
+    assert.ok(before.length >= 2);
+    assert.equal((await call(`/api/tournaments/${tour.id}`, { method: 'DELETE' })).status, 200);
+    const after = (await call('/api/data')).data.games;
+    for (const g of before) { const a = after.find(x => x.id === g.id); assert.ok(a); assert.equal(a.tournament_id, null); assert.equal(a.fg2m, g.fg2m); assert.equal(a.game_type, g.game_type); }
+  });
+  await t('tournaments: viewers and visitors cannot add one', async () => {
+    assert.equal((await call('/api/tournaments', { method: 'POST', who: 'gp', body: { name: 'X', team_id: team.id, season_id: season.id, start_date: '2026-12-20' } })).status, 403);
+    assert.equal((await call('/api/tournaments', { method: 'POST', who: 'guest', body: { name: 'X', team_id: team.id, season_id: season.id, start_date: '2026-12-20' } })).status, 401);
+  });
+  await t('upgrade from 1.1: every game and stat stays, no game is put in a tournament', async () => {
+    const { SCHEMA } = createRequire(import.meta.url)('../app/db.js');
+    const dir = mkdtempSync(join(tmpdir(), 'hoops-'));
+    const old = new DatabaseSync(join(dir, 'hoops.db'));
+    old.exec(SCHEMA[0]); old.exec(SCHEMA[1]); old.exec('PRAGMA user_version = 2');
+    old.exec(`INSERT INTO kids (id, name) VALUES (1, 'Kid'); INSERT INTO teams (id, name) VALUES (1, 'Team');
+      INSERT INTO seasons (id, name, start_date) VALUES (1, 'Season', '2026-11-01');
+      INSERT INTO games (kid_id, team_id, season_id, game_date, game_type, fg2m, fg2a, reb, notes) VALUES (1, 1, 1, '2026-12-01', 'Tournament', 3, 6, 4, 'kept'), (1, 1, 1, '2026-12-03', 'Regular', 1, 2, 1, '')`);
+    old.close();
+    const up = await startServer({ SEED_SAMPLE: 'false' }, dir);
+    try {
+      const d = await (await fetch(up.base + '/api/data')).json();
+      assert.equal(d.games.length, 2); assert.deepEqual(d.tournaments, []);
+      const g = d.games[0];
+      assert.equal(g.game_type, 'Tournament'); assert.equal(g.tournament_id, null); assert.equal(g.fg2m, 3); assert.equal(g.reb, 4); assert.equal(g.notes, 'kept');
+      assert.ok(existsSync(join(dir, `hoops-before-v${SCHEMA.length}.db`)));
+    } finally { up.stop(); }
+  });
+  await t('front-end has tournaments', async () => {
+    const js = await (await fetch(base + '/app.js')).text();
+    assert.ok(js.includes('function renderTournament') && js.includes('function tournamentsCard') && js.includes('name="tournament_id"') && js.includes("'/api/tournaments'"));
   });
   await t('older page sending offensive and defensive gets the total', async () => {
     const r = await call('/api/games', { method: 'POST', body: { kid_id: kid.id, team_id: team.id, season_id: season.id, game_date: '2026-12-13', oreb: 1, dreb: 2 } });

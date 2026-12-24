@@ -180,8 +180,17 @@ const entities = {
     clean: b => ({ kid_id: exists('kids', int(b.kid_id, 1, 1e9)), team_id: exists('teams', int(b.team_id, 1, 1e9)),
       season_id: exists('seasons', int(b.season_id, 1, 1e9)), jersey: str(b.jersey, 6) }),
   },
+  tournaments: {
+    cols: ['name', 'team_id', 'season_id', 'start_date', 'end_date', 'location'],
+    clean: b => {
+      const o = { name: need(str(b.name, 80), 'Tournament name'), team_id: exists('teams', int(b.team_id, 1, 1e9)),
+        season_id: exists('seasons', int(b.season_id, 1, 1e9)), start_date: date(b.start_date), end_date: date(b.end_date, false), location: str(b.location, 80) };
+      if (o.end_date && o.end_date < o.start_date) throw new HttpError(400, 'The tournament ends before it starts');
+      return o;
+    },
+  },
   games: {
-    cols: ['kid_id', 'team_id', 'season_id', 'game_date', 'opponent', 'location', 'game_type', 'team_score', 'opp_score', 'started', 'notes', ...STAT_KEYS],
+    cols: ['kid_id', 'team_id', 'season_id', 'tournament_id', 'game_date', 'opponent', 'location', 'game_type', 'team_score', 'opp_score', 'started', 'notes', ...STAT_KEYS],
     clean: b => {
       const o = {
         kid_id: exists('kids', int(b.kid_id, 1, 1e9)), team_id: exists('teams', int(b.team_id, 1, 1e9)),
@@ -190,7 +199,15 @@ const entities = {
         game_type: oneOf(b.game_type, GAME_TYPES, 'Regular'),
         team_score: optInt(b.team_score, 0, 300), opp_score: optInt(b.opp_score, 0, 300),
         started: b.started ? 1 : 0, notes: str(b.notes, 500),
+        tournament_id: optInt(b.tournament_id, 1, 1e9),
       };
+      if (o.tournament_id) {
+        // A game in a tournament plays for that tournament's team and season.
+        const tr = db.prepare('SELECT team_id, season_id FROM tournaments WHERE id = ?').get(o.tournament_id);
+        if (!tr) throw new HttpError(400, 'Unknown tournament');
+        if (tr.team_id !== o.team_id || tr.season_id !== o.season_id) throw new HttpError(400, 'That tournament is for another team or season. Pick the same team and season, or another tournament.');
+        if (o.game_type === 'Regular') o.game_type = 'Tournament';
+      }
       // A page loaded before the rebounds change still sends offensive and defensive separately: add them up.
       if (b.reb == null && (b.oreb != null || b.dreb != null)) b = { ...b, reb: (+b.oreb || 0) + (+b.dreb || 0) };
       for (const k of STAT_KEYS) o[k] = int(b[k], 0, k === 'minutes' ? 90 : 200);
@@ -218,7 +235,7 @@ function updateRow(table, id, o) {
 
 function friendlyDbError(e) {
   const m = String(e.message || e);
-  if (/FOREIGN KEY/i.test(m)) return new HttpError(409, 'Still in use by games. Delete or move those games first.');
+  if (/FOREIGN KEY/i.test(m)) return new HttpError(409, 'Still in use by games or tournaments. Delete or move those first.');
   if (/UNIQUE/i.test(m)) return new HttpError(409, 'That already exists.');
   if (/CHECK constraint/i.test(m)) return new HttpError(400, 'Some numbers do not add up (makes more than attempts?)');
   return e;
@@ -230,6 +247,7 @@ function allData() {
     teams: db.prepare('SELECT * FROM teams ORDER BY name').all(),
     seasons: db.prepare('SELECT * FROM seasons ORDER BY start_date DESC').all(),
     rosters: db.prepare('SELECT * FROM rosters').all(),
+    tournaments: db.prepare('SELECT * FROM tournaments ORDER BY start_date DESC, id DESC').all(),
     games: db.prepare('SELECT * FROM games ORDER BY game_date, id').all(),
   };
 }
@@ -240,10 +258,11 @@ function csvEscape(v) {
   return /[",\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 function gamesCsv() {
-  const rows = db.prepare(`SELECT g.*, k.name AS kid, t.name AS team, s.name AS season FROM games g
+  const rows = db.prepare(`SELECT g.*, k.name AS kid, t.name AS team, s.name AS season, tr.name AS tournament FROM games g
     JOIN kids k ON k.id = g.kid_id JOIN teams t ON t.id = g.team_id JOIN seasons s ON s.id = g.season_id
+    LEFT JOIN tournaments tr ON tr.id = g.tournament_id
     ORDER BY k.name, g.game_date`).all();
-  const cols = ['kid', 'season', 'team', 'game_date', 'opponent', 'location', 'game_type', 'team_score', 'opp_score', 'started',
+  const cols = ['kid', 'season', 'team', 'game_date', 'opponent', 'location', 'game_type', 'tournament', 'team_score', 'opp_score', 'started',
     'minutes', 'pts', 'fg2m', 'fg2a', 'fg3m', 'fg3a', 'ftm', 'fta', 'reb', 'ast', 'stl', 'blk', 'tov', 'pf', 'notes'];
   const lines = [cols.join(',')];
   for (const r of rows) {
@@ -376,8 +395,8 @@ async function api(req, res, url) {
     }
   }
 
-  // ----- kids, teams, seasons, rosters, games -----
-  m = p.match(/^\/api\/(kids|teams|seasons|rosters|games)(?:\/(\d+))?$/);
+  // ----- kids, teams, seasons, rosters, tournaments, games -----
+  m = p.match(/^\/api\/(kids|teams|seasons|rosters|tournaments|games)(?:\/(\d+))?$/);
   if (m) {
     const [, table, idStr] = m; const ent = entities[table];
     if (method === 'GET' && !idStr) return send(res, 200, allData()[table]);
@@ -395,6 +414,13 @@ async function api(req, res, url) {
           const old = db.prepare('SELECT * FROM games WHERE id = ?').get(+idStr);
           if (!old) throw new HttpError(404, 'That game is no longer here');
           body = { ...old, ...(body.reb == null && (body.oreb != null || body.dreb != null) ? { reb: undefined } : {}), ...body };
+        }
+        if (table === 'tournaments') {
+          // Moving a tournament to another team or season would leave its games behind, so ask for those games to move first.
+          const o = ent.clean(body);
+          const off = db.prepare('SELECT COUNT(*) AS n FROM games WHERE tournament_id = ? AND (team_id <> ? OR season_id <> ?)').get(+idStr, o.team_id, o.season_id).n;
+          if (off) throw new HttpError(409, `This tournament has ${off} game${off === 1 ? '' : 's'} for its current team and season. Take them out of the tournament first, or keep the same team and season.`);
+          return send(res, 200, updateRow(table, +idStr, o));
         }
         return send(res, 200, updateRow(table, +idStr, ent.clean(body)));
       }
